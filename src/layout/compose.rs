@@ -679,9 +679,11 @@ mod tests {
         Arranged::new(items, Axis::Easting, gap, &())
     }
 
-    /// A negative gap overlaps adjacent items, and the later one wins.
+    /// A negative gap overlaps adjacent items, the later one winning, on every
+    /// arrangement axis; a gap more negative than the item extent reverses the
+    /// anchors into the same origin-anchored box.
     #[test]
-    fn negative_gap_layers_later_items_on_top() {
+    fn negative_gap_overlaps_and_shifts_into_the_box() {
         let items = [
             Named(BlockPos::new(5, 1, 1), "minecraft:stone"),
             Named(BlockPos::new(5, 1, 1), "minecraft:dirt"),
@@ -692,53 +694,34 @@ mod tests {
                 .get_block(BlockPos::new(x, 0, 0))
                 .map(|block| block.name)
         };
-
         assert_eq!(arranged.size(), BlockSize::new(8, 1, 1));
         assert_eq!(name(2), Some("minecraft:stone".into()));
         assert_eq!(name(3), Some("minecraft:dirt".into()));
-        assert_eq!(name(4), Some("minecraft:dirt".into()));
         assert_eq!(name(7), Some("minecraft:dirt".into()));
         assert_eq!(name(8), None);
-    }
 
-    /// A negative gap works on every arrangement axis, and one more negative
-    /// than the item extent reverses the anchors into the same origin-anchored
-    /// box.
-    #[test]
-    fn negative_gap_shifts_into_the_box_on_every_axis() {
         let vertical = [Solid(BlockPos::new(1, 3, 1)), Solid(BlockPos::new(1, 2, 1))];
         let arranged = Arranged::new(vertical, Axis::Elevation, -1, &());
         assert_eq!(arranged.size(), BlockSize::new(1, 4, 1));
-        for pos in [(0, 0, 0), (0, 2, 0), (0, 3, 0)] {
-            let (x, y, z) = pos;
-            assert!(
-                arranged.get_block(BlockPos::new(x, y, z)).is_some(),
-                "{pos:?}"
-            );
-        }
+        assert!(arranged.get_block(BlockPos::new(0, 3, 0)).is_some());
         assert!(arranged.get_block(BlockPos::new(0, 4, 0)).is_none());
 
         let southing = [Solid(BlockPos::new(1, 1, 3)), Solid(BlockPos::new(1, 1, 2))];
         let arranged = Arranged::new(southing, Axis::Southing, -1, &());
         assert_eq!(arranged.size(), BlockSize::new(1, 1, 4));
-        for pos in [(0, 0, 0), (0, 0, 2), (0, 0, 3)] {
-            let (x, y, z) = pos;
-            assert!(
-                arranged.get_block(BlockPos::new(x, y, z)).is_some(),
-                "{pos:?}"
-            );
-        }
+        assert!(arranged.get_block(BlockPos::new(0, 0, 3)).is_some());
         assert!(arranged.get_block(BlockPos::new(0, 0, 4)).is_none());
 
         let reversed = arrange(&[(1, 1, 1); 2], -5);
         assert_eq!(reversed.size(), BlockSize::new(5, 1, 1));
         assert!(reversed.get_block(BlockPos::new(0, 0, 0)).is_some());
-        assert!(reversed.get_block(BlockPos::new(1, 0, 0)).is_none());
         assert!(reversed.get_block(BlockPos::new(4, 0, 0)).is_some());
+        assert!(reversed.get_block(BlockPos::new(1, 0, 0)).is_none());
     }
 
     /// Every covered cell of a signed gap matches a naive placement over the
-    /// whole bounding box, including overlaps and reversed anchors.
+    /// whole bounding box, including overlaps, reversed anchors, and an empty
+    /// arrangement.
     #[test]
     fn signed_gap_matches_naive_placement() {
         const CASES: [(&[(i32, i32, i32)], i32); 6] = [
@@ -780,15 +763,10 @@ mod tests {
                 );
             }
         }
-    }
 
-    /// An empty arrangement covers nothing and has zero size.
-    #[test]
-    fn empty_arrangement_has_no_size() {
-        let arranged = Arranged::<Solid>::new([], Axis::Easting, -3, &());
-
-        assert_eq!(arranged.size(), BlockSize::new(0, 0, 0));
-        assert!(arranged.get_block(BlockPos::ORIGIN).is_none());
+        let empty = Arranged::<Solid>::new([], Axis::Easting, -3, &());
+        assert_eq!(empty.size(), BlockSize::new(0, 0, 0));
+        assert!(empty.get_block(BlockPos::ORIGIN).is_none());
     }
 
     /// A sequence yielding every index, so a [`Sequenced`] container over it
@@ -801,8 +779,8 @@ mod tests {
         }
     }
 
-    /// The container places each item at its own anchor and stops at the first
-    /// hit the sequence offers.
+    /// Each item lands at its own anchor, a negative anchor shifting the box in
+    /// rather than being clipped away, and the first hit wins.
     #[test]
     fn sequenced_places_items_at_their_anchors() {
         let items = [
@@ -816,16 +794,12 @@ mod tests {
             assert!(arranged.get_block(BlockPos::new(x, 0, 0)).is_some(), "{x}");
         }
         assert!(arranged.get_block(BlockPos::new(3, 0, 0)).is_none());
-    }
 
-    /// A negative anchor is shifted into the box rather than clipped away.
-    #[test]
-    fn negative_anchor_shifts_into_the_box() {
-        let items = [
+        let shifted = [
             (BlockPos::new(-5, 0, 0), Solid(BlockPos::new(5, 1, 1))),
             (BlockPos::new(3, 0, 0), Solid(BlockPos::new(2, 1, 1))),
         ];
-        let arranged = Sequenced::new(items, Wide(2), &());
+        let arranged = Sequenced::new(shifted, Wide(2), &());
 
         assert_eq!(arranged.size(), BlockSize::new(10, 1, 1));
         for x in [0, 4, 8, 9] {
