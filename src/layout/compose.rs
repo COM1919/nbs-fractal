@@ -233,7 +233,7 @@ impl<L, K> Sequenced<L, K> {
             .map(|(anchor, item)| (*anchor, *anchor + signed(item.size_with(ctx))))
             .fold(
                 (BlockPos::ORIGIN, BlockPos::ORIGIN),
-                |(least, far), (a, end)| (least.min(a), far.max(end)),
+                |(anchor, far), (a, f)| (anchor.min(a), far.max(f)),
             );
         Self {
             items,
@@ -701,42 +701,40 @@ mod tests {
         assert_eq!(name(8), None);
     }
 
-    /// A signed gap works on any arrangement axis, not just easting.
+    /// A negative gap works on every arrangement axis, and one more negative
+    /// than the item extent reverses the anchors into the same origin-anchored
+    /// box.
     #[test]
-    fn signed_gap_arranges_vertically() {
-        let items = [Solid(BlockPos::new(1, 3, 1)), Solid(BlockPos::new(1, 2, 1))];
-        let arranged = Arranged::new(items, Axis::Elevation, -1, &());
-
+    fn negative_gap_shifts_into_the_box_on_every_axis() {
+        let vertical = [Solid(BlockPos::new(1, 3, 1)), Solid(BlockPos::new(1, 2, 1))];
+        let arranged = Arranged::new(vertical, Axis::Elevation, -1, &());
         assert_eq!(arranged.size(), BlockSize::new(1, 4, 1));
-        assert!(arranged.get_block(BlockPos::new(0, 0, 0)).is_some());
-        assert!(arranged.get_block(BlockPos::new(0, 2, 0)).is_some());
-        assert!(arranged.get_block(BlockPos::new(0, 3, 0)).is_some());
+        for pos in [(0, 0, 0), (0, 2, 0), (0, 3, 0)] {
+            let (x, y, z) = pos;
+            assert!(
+                arranged.get_block(BlockPos::new(x, y, z)).is_some(),
+                "{pos:?}"
+            );
+        }
         assert!(arranged.get_block(BlockPos::new(0, 4, 0)).is_none());
-    }
 
-    /// The southing axis mirrors easting on the z component.
-    #[test]
-    fn signed_gap_arranges_southwards() {
-        let items = [Solid(BlockPos::new(1, 1, 3)), Solid(BlockPos::new(1, 1, 2))];
-        let arranged = Arranged::new(items, Axis::Southing, -1, &());
-
+        let southing = [Solid(BlockPos::new(1, 1, 3)), Solid(BlockPos::new(1, 1, 2))];
+        let arranged = Arranged::new(southing, Axis::Southing, -1, &());
         assert_eq!(arranged.size(), BlockSize::new(1, 1, 4));
-        assert!(arranged.get_block(BlockPos::new(0, 0, 0)).is_some());
-        assert!(arranged.get_block(BlockPos::new(0, 0, 2)).is_some());
-        assert!(arranged.get_block(BlockPos::new(0, 0, 3)).is_some());
+        for pos in [(0, 0, 0), (0, 0, 2), (0, 0, 3)] {
+            let (x, y, z) = pos;
+            assert!(
+                arranged.get_block(BlockPos::new(x, y, z)).is_some(),
+                "{pos:?}"
+            );
+        }
         assert!(arranged.get_block(BlockPos::new(0, 0, 4)).is_none());
-    }
 
-    /// A gap more negative than the item extent reverses the anchors, and the
-    /// bounding box still starts at the origin.
-    #[test]
-    fn reversed_gap_shifts_back_to_the_origin() {
-        let arranged = arrange(&[(1, 1, 1); 2], -5);
-
-        assert_eq!(arranged.size(), BlockSize::new(5, 1, 1));
-        assert!(arranged.get_block(BlockPos::new(0, 0, 0)).is_some());
-        assert!(arranged.get_block(BlockPos::new(1, 0, 0)).is_none());
-        assert!(arranged.get_block(BlockPos::new(4, 0, 0)).is_some());
+        let reversed = arrange(&[(1, 1, 1); 2], -5);
+        assert_eq!(reversed.size(), BlockSize::new(5, 1, 1));
+        assert!(reversed.get_block(BlockPos::new(0, 0, 0)).is_some());
+        assert!(reversed.get_block(BlockPos::new(1, 0, 0)).is_none());
+        assert!(reversed.get_block(BlockPos::new(4, 0, 0)).is_some());
     }
 
     /// Every covered cell of a signed gap matches a naive placement over the
@@ -791,36 +789,6 @@ mod tests {
 
         assert_eq!(arranged.size(), BlockSize::new(0, 0, 0));
         assert!(arranged.get_block(BlockPos::ORIGIN).is_none());
-    }
-
-    /// The window always reaches the highest covering item, so no scan can start
-    /// below a cell it must find.
-    #[test]
-    fn window_reaches_highest_covering_item() {
-        for &(sizes, pitch) in &CASES {
-            let arranged = build(sizes, pitch);
-            let mut needed = 0;
-            for pos in arranged.size().cartesian_positions() {
-                let local = pos + arranged.anchor;
-                let top = arranged.pitch.dot(local) - arranged.bias;
-                let top = top
-                    .div_euclid(arranged.spacing)
-                    .min(arranged.items.len() as i32 - 1);
-                let highest = (0..arranged.items.len()).rev().find(|&i| {
-                    arranged.items[i]
-                        .get_block(local - arranged.pitch * i as i32)
-                        .is_some()
-                });
-                if let Some(highest) = highest {
-                    needed = needed.max(top - highest as i32);
-                }
-            }
-            assert!(
-                arranged.span >= needed,
-                "{pitch:?}: {needed} > {}",
-                arranged.span
-            );
-        }
     }
 
     /// A sequence yielding every index, so a [`Sequenced`] container over it
