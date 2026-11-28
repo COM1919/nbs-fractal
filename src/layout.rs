@@ -13,8 +13,6 @@ pub mod torrent;
 pub use base::{Axis, Layout, LayoutExt, Mask};
 pub use litematic::Metadata;
 
-pub(crate) use base::{air, counts, signed, size_of};
-
 mod base {
     //! The layout query traits and the primitives they are read with.
 
@@ -58,7 +56,7 @@ mod base {
 
         /// Block at the given world position, or air where the layout is empty.
         fn get_block_or_air_with(&self, pos: BlockPos, ctx: &Ctx) -> BlockState {
-            self.get_block_with(pos, ctx).unwrap_or_else(air)
+            self.get_block_with(pos, ctx).unwrap_or(BlockState::AIR)
         }
 
         /// Whether `pos` is inside the bounding box.
@@ -66,22 +64,21 @@ mod base {
             self.size_with(ctx).contains(pos)
         }
 
-        /// The block states this instance owns: a set containing every state that
+        /// Adds every block state this instance owns to `out`: every state that
         /// [`block_at_with`](Self::block_at_with) can return, empty cells counted as
         /// air.
         ///
         /// A layout may over-approximate, so declaring it spares the writer a
         /// whole-box discovery walk; the default does exactly that walk via
-        /// [`get_block_or_air_with`](Self::get_block_or_air_with). The writer alone
-        /// fixes the id order, so the set need not be ordered.
-        fn block_palette_with(&self, ctx: &Ctx) -> HashSet<BlockState> {
+        /// [`get_block_or_air_with`](Self::get_block_or_air_with). A container
+        /// forwards to its children instead, so a whole tree fills the caller's one
+        /// set rather than building a set per node and copying it upward.
+        fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: &Ctx) {
             // Insert one by one: `collect` would reserve the box's whole volume
             // from the iterator's size hint, however few blocks it ends up holding.
-            let mut palette = HashSet::new();
             for pos in self.size_with(ctx).cartesian_positions() {
-                palette.insert(self.get_block_or_air_with(pos, ctx));
+                out.insert(self.get_block_or_air_with(pos, ctx));
             }
-            palette
         }
     }
 
@@ -118,9 +115,13 @@ mod base {
             self.contains_with(pos, &())
         }
 
-        /// The block states this instance owns.
+        /// The block states this instance owns, gathered into a fresh set.
+        ///
+        /// The writer alone fixes the id order, so the set need not be ordered.
         fn block_palette(&self) -> HashSet<BlockState> {
-            self.block_palette_with(&())
+            let mut out = HashSet::new();
+            self.block_palette_with(&mut out, &());
+            out
         }
 
         /// Writes this layout to `sink` as a gzip-compressed litematic projection,
@@ -154,8 +155,8 @@ mod base {
             self.as_ref().size_with(ctx)
         }
 
-        fn block_palette_with(&self, ctx: &Ctx) -> HashSet<BlockState> {
-            self.as_ref().block_palette_with(ctx)
+        fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: &Ctx) {
+            self.as_ref().block_palette_with(out, ctx)
         }
     }
 
@@ -191,9 +192,10 @@ mod base {
 
                 fn block_palette_with(
                     &self,
+                    out: &mut ::std::collections::HashSet<$crate::BlockState>,
                     ctx: &$ctx,
-                ) -> ::std::collections::HashSet<$crate::BlockState> {
-                    self.$field.block_palette_with(ctx)
+                ) {
+                    self.$field.block_palette_with(out, ctx)
                 }
             }
         };
@@ -300,10 +302,6 @@ mod base {
     pub(crate) fn signed(size: BlockSize) -> BlockPos {
         size.to_declared()
             .expect("layout size exceeds what a BlockPos can name")
-    }
-
-    pub(crate) fn air() -> BlockState {
-        BlockState::AIR
     }
 }
 

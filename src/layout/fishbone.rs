@@ -1,8 +1,8 @@
 //! Fishbone layout for NBS song projection.
 
+use super::Layout;
 use super::blocks::{Facing, WireConn, chain_block, inst_block, note_block, repeater, wire_state};
 use super::compose::EvenlyArranged;
-use super::{Layout, air};
 use crate::{BlockPos, BlockSize, BlockState, forward_layout};
 use rsnbs::note::Tone;
 use rsnbs::types::{Tick, TimeAnchor};
@@ -128,6 +128,7 @@ impl<Ctx> Layout<Ctx> for Template {
         let [first, second] = self.groups[g];
         let wire = || wire_state(Side, Side, Idle, Idle, "0");
         let drive = || repeater(self.delay(g).to_string(), East, false, false);
+        let air = || BlockState::AIR;
         let east = if self.continues(0) { Side } else { Idle };
         let dust = wire_state(Idle, east, Side, Side, "0");
 
@@ -165,10 +166,10 @@ impl<Ctx> Layout<Ctx> for Template {
 
     /// The blocks a cell can draw: the spine and clock pass-through, one rib per
     /// group, and one note and instrument block per stored tone.
-    fn block_palette_with(&self, _ctx: &Ctx) -> HashSet<BlockState> {
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _ctx: &Ctx) {
         use Facing::{East, South};
         use WireConn::*;
-        let mut palette = HashSet::from([
+        out.extend([
             chain_block(),
             repeater("4", South, false, false),
             wire_state(Side, Side, Idle, Idle, "0"),
@@ -177,12 +178,11 @@ impl<Ctx> Layout<Ctx> for Template {
         ]);
         let driven = (1..4).filter(|&g| self.filled(g));
         for g in driven {
-            palette.insert(repeater(self.delay(g).to_string(), East, false, false));
+            out.insert(repeater(self.delay(g).to_string(), East, false, false));
         }
         for tone in self.groups.iter().flatten().flatten() {
-            palette.insert(note_block(Some(tone), air));
-            palette.insert(inst_block(Some(tone), air));
+            out.insert(note_block(Some(tone), || BlockState::AIR));
+            out.insert(inst_block(Some(tone), || BlockState::AIR));
         }
-        palette
     }
 }

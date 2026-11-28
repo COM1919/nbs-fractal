@@ -1,9 +1,10 @@
 //! Linear time-proportional layout for NBS song projection.
 
+use super::Layout;
+use super::base::{counts, signed, size_of};
 use super::blocks::{Facing, WireConn, chain_block, inst_block, note_block, repeater};
 use super::blocks::{redstone_block, sticky_piston, wire_state};
 use super::compose::{Clipped, EvenlyArranged, Overlaid, Provided, WithFloor};
-use super::{Layout, air, counts, signed, size_of};
 use crate::{BlockPos, BlockSize, BlockState, forward_layout};
 use rsnbs::note::Tone;
 use rsnbs::types::{Tick, TimeAnchor};
@@ -399,28 +400,28 @@ impl Layout<Frame> for Template {
             (_any_branch, 1, 1, 0) => Some(main_repeater()),
             (_any_branch, 1, 0, 1) => Some(inst_block(self.main[0], chain_block)),
             (_any_branch, 1, 1, 1) => Some(note_block(self.main[0], chain_block)),
-            (Unbranched(note), 0, 0, 1) => Some(inst_block(note, air)),
-            (Unbranched(note), 0, 1, 1) => Some(note_block(note, air)),
-            (_any_branch, 0, 0, 1) => Some(inst_block(self.main[1], air)),
-            (_any_branch, 0, 1, 1) => Some(note_block(self.main[1], air)),
-            (Unbranched(_), 2, 0, 1) => Some(inst_block(self.main[1], air)),
-            (Unbranched(_), 2, 1, 1) => Some(note_block(self.main[1], air)),
+            (Unbranched(note), 0, 0, 1) => Some(inst_block(note, || BlockState::AIR)),
+            (Unbranched(note), 0, 1, 1) => Some(note_block(note, || BlockState::AIR)),
+            (_any_branch, 0, 0, 1) => Some(inst_block(self.main[1], || BlockState::AIR)),
+            (_any_branch, 0, 1, 1) => Some(note_block(self.main[1], || BlockState::AIR)),
+            (Unbranched(_), 2, 0, 1) => Some(inst_block(self.main[1], || BlockState::AIR)),
+            (Unbranched(_), 2, 1, 1) => Some(note_block(self.main[1], || BlockState::AIR)),
 
             (Repeater(_), 2, 0, 1) => Some(chain_block()),
             (Repeater(_), 2, 1, 1) => Some(branch_repeater()),
             (Repeater(b), 3, 0, 1) => Some(inst_block(b[0], chain_block)),
             (Repeater(b), 3, 1, 1) => Some(note_block(b[0], chain_block)),
-            (Repeater(b), 4, 0, 1) => Some(inst_block(b[1], air)),
-            (Repeater(b), 4, 1, 1) => Some(note_block(b[1], air)),
-            (Repeater(b), 3, 0, 2) => Some(inst_block(b[2], air)),
-            (Repeater(b), 3, 1, 2) => Some(note_block(b[2], air)),
+            (Repeater(b), 4, 0, 1) => Some(inst_block(b[1], || BlockState::AIR)),
+            (Repeater(b), 4, 1, 1) => Some(note_block(b[1], || BlockState::AIR)),
+            (Repeater(b), 3, 0, 2) => Some(inst_block(b[2], || BlockState::AIR)),
+            (Repeater(b), 3, 1, 2) => Some(note_block(b[2], || BlockState::AIR)),
 
             (Piston(_), 2, 1, 1) => Some(sticky_piston("west")),
             (Piston(_), 3, 1, 1) => Some(redstone_block()),
-            (Piston(b), 5, 0, 1) => Some(inst_block(b[0], air)),
-            (Piston(b), 5, 1, 1) => Some(note_block(b[0], air)),
-            (Piston(b), 4, 0, 2) => Some(inst_block(b[1], air)),
-            (Piston(b), 4, 1, 2) => Some(note_block(b[1], air)),
+            (Piston(b), 5, 0, 1) => Some(inst_block(b[0], || BlockState::AIR)),
+            (Piston(b), 5, 1, 1) => Some(note_block(b[0], || BlockState::AIR)),
+            (Piston(b), 4, 0, 2) => Some(inst_block(b[1], || BlockState::AIR)),
+            (Piston(b), 4, 1, 2) => Some(note_block(b[1], || BlockState::AIR)),
 
             _ => None,
         }
@@ -432,7 +433,7 @@ impl Layout<Frame> for Template {
 
     /// The blocks a cell can draw: its fixed circuit row, the branch hardware its
     /// shape calls for, and one note and instrument block per stored tone.
-    fn block_palette_with(&self, frame: &Frame) -> HashSet<BlockState> {
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, frame: &Frame) {
         use Facing::{North, South};
         let facing = match frame.south_bound {
             true => South,
@@ -440,20 +441,19 @@ impl Layout<Frame> for Template {
         };
         let scale = frame.scale.scale();
         let main = repeater(scale.to_string(), facing, false, false);
-        let mut palette = HashSet::from([chain_block(), main]);
+        out.extend([chain_block(), main]);
         if matches!(self.branch, Branch::Repeater(_)) {
             let half = (scale / 2).to_string();
-            palette.insert(repeater(half, Facing::West, false, false));
+            out.insert(repeater(half, Facing::West, false, false));
         }
         if matches!(self.branch, Branch::Piston(_)) {
-            palette.insert(sticky_piston("west"));
-            palette.insert(redstone_block());
+            out.insert(sticky_piston("west"));
+            out.insert(redstone_block());
         }
         for tone in self.main.iter().flatten().chain(self.branch.tones()) {
-            palette.insert(note_block(Some(tone), air));
-            palette.insert(inst_block(Some(tone), air));
+            out.insert(note_block(Some(tone), || BlockState::AIR));
+            out.insert(inst_block(Some(tone), || BlockState::AIR));
         }
-        palette
     }
 }
 
@@ -493,16 +493,16 @@ impl Layout<Frame> for Turn {
     }
 
     /// The blocks a turn can draw: its connector wires and the chain it rides on.
-    fn block_palette_with(&self, _frame: &Frame) -> HashSet<BlockState> {
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _frame: &Frame) {
         if !self.connected {
-            return HashSet::new();
+            return;
         }
         use WireConn::*;
-        HashSet::from([
+        out.extend([
             chain_block(),
             wire_state(Side, Idle, Idle, Side, "0"),
             wire_state(Side, Idle, Side, Idle, "0"),
             wire_state(Side, Side, Idle, Idle, "0"),
-        ])
+        ]);
     }
 }

@@ -1,9 +1,10 @@
 //! The tick budget of one tap: how its delay splits between chain and bus.
 
+use super::base::{counts, signed, size_of};
 use super::blocks::{Facing, WireConn, chain_block, repeater};
 use super::blocks::{redstone_torch, wire_state};
 use super::compose::Overlaid;
-use super::{Layout, LayoutExt, counts, signed, size_of};
+use super::{Layout, LayoutExt};
 use crate::{BlockPos, BlockSize, BlockState, RedStoneTick};
 use std::collections::HashSet;
 use std::num::NonZero;
@@ -96,8 +97,8 @@ impl Layout<()> for Tap {
         self.inner.size_with(ctx)
     }
 
-    fn block_palette_with(&self, ctx: &()) -> HashSet<BlockState> {
-        self.inner.block_palette_with(ctx)
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: &()) {
+        self.inner.block_palette_with(out, ctx)
     }
 }
 
@@ -148,12 +149,11 @@ impl Layout<()> for Bus {
     }
 
     /// Both lane states.
-    fn block_palette_with(&self, _ctx: &()) -> HashSet<BlockState> {
-        let mut palette = HashSet::from([chain_block()]);
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _ctx: &()) {
+        out.insert(chain_block());
         for lane in [self.front, self.back] {
-            palette.insert(Self::lane(lane));
+            out.insert(Self::lane(lane));
         }
-        palette
     }
 }
 
@@ -210,11 +210,11 @@ impl Layout<()> for Chain {
     }
 
     /// Every state the run draws.
-    fn block_palette_with(&self, _ctx: &()) -> HashSet<BlockState> {
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _ctx: &()) {
         use Facing::{East, West};
         use WireConn::*;
         let delay = self.delay;
-        let mut palette = HashSet::from([
+        out.extend([
             chain_block(),
             redstone_torch(Some("south"), false),
             redstone_torch(Some("south"), true),
@@ -236,9 +236,8 @@ impl Layout<()> for Chain {
             wire_state(Side, Side, Idle, Idle, "15"),
         ]);
         for tick in 1..=4 {
-            palette.insert(repeater(tick.to_string(), East, false, false));
-            palette.insert(repeater(tick.to_string(), West, true, false));
+            out.insert(repeater(tick.to_string(), East, false, false));
+            out.insert(repeater(tick.to_string(), West, true, false));
         }
-        palette
     }
 }

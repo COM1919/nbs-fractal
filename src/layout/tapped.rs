@@ -1,12 +1,12 @@
 //! Tapped delay line layout for NBS song projection.
 
+use super::base::{signed, size_of};
 use super::blocks::{Facing, ToneBlocks, WireConn, chain_block, observer};
 use super::blocks::{redstone_torch, repeater, wire_state};
 use super::compact::{CompactLayout, RawCompact};
 use super::compose::{Arranged, EdgeArranged, WithFloor};
 use super::tap::Tap;
 use super::{Axis, Layout, LayoutExt};
-use super::{signed, size_of};
 use crate::{BlockPos, BlockSize, BlockState, RedStoneTick, analysis::BoundedTec};
 use rsnbs::note::{Instrument, Key, Tone};
 use std::collections::HashSet;
@@ -131,10 +131,9 @@ impl Layout<()> for TappedLayout {
     }
 
     /// The control lines and the playing units together.
-    fn block_palette_with(&self, _ctx: &()) -> HashSet<BlockState> {
-        let mut palette = self.control.block_palette();
-        palette.extend(self.playing.block_palette());
-        palette
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _ctx: &()) {
+        self.control.block_palette_with(out, &());
+        self.playing.block_palette_with(out, &());
     }
 }
 
@@ -226,13 +225,13 @@ impl Layout<()> for TapLine {
     }
 
     /// The port's fixed hardware, plus every delay element's palette.
-    fn block_palette_with(&self, ctx: &()) -> HashSet<BlockState> {
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: &()) {
         use WireConn::*;
         let (switch_west, switch_south) = match self.switch {
             true => (Side, Idle),
             false => (Idle, Side),
         };
-        let mut palette = HashSet::from([
+        out.extend([
             chain_block(),
             redstone_torch(Option::None::<&'static str>, true),
             redstone_torch(Option::None::<&'static str>, false),
@@ -241,7 +240,6 @@ impl Layout<()> for TapLine {
             observer("west"),
             Self::switch_button(),
         ]);
-        palette.extend(self.delays.block_palette_with(ctx));
-        palette
+        self.delays.block_palette_with(out, ctx);
     }
 }

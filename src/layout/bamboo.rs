@@ -6,8 +6,8 @@
 //! learns the facing from its parent instead of storing it. [`Joint::next`] draws
 //! them one at a time from a shared [`Events`] stream.
 
+use super::Layout;
 use super::blocks::{Facing, WireConn, chain_block, inst_block, note_block, repeater, wire_state};
-use super::{Layout, air};
 use crate::{BlockPos, BlockSize, BlockState, RedStoneTick};
 use rsnbs::note::Tone;
 use std::collections::HashSet;
@@ -298,19 +298,19 @@ impl Layout<bool> for Joint {
         let node = |cap: [Option<Tone>; 2]| match (pos.x, pos.y) {
             (1, 0 | 1) => Some(chain_block()),
             (1, 2) => Some(Self::lifted_wire()),
-            (0, 0) => Some(inst_block(cap[0], air)),
-            (0, 1) => Some(note_block(cap[0], air)),
-            (2, 0) => Some(inst_block(cap[1], air)),
-            (2, 1) => Some(note_block(cap[1], air)),
+            (0, 0) => Some(inst_block(cap[0], || BlockState::AIR)),
+            (0, 1) => Some(note_block(cap[0], || BlockState::AIR)),
+            (2, 0) => Some(inst_block(cap[1], || BlockState::AIR)),
+            (2, 1) => Some(note_block(cap[1], || BlockState::AIR)),
             _ => None,
         };
         let sink = |cap: [Option<Tone>; 3]| match (pos.x, pos.y) {
             (1, 0) => Some(inst_block(cap[0], chain_block)),
             (1, 1) => Some(note_block(cap[0], chain_block)),
-            (0, 0) => Some(inst_block(cap[1], air)),
-            (0, 1) => Some(note_block(cap[1], air)),
-            (2, 0) => Some(inst_block(cap[2], air)),
-            (2, 1) => Some(note_block(cap[2], air)),
+            (0, 0) => Some(inst_block(cap[1], || BlockState::AIR)),
+            (0, 1) => Some(note_block(cap[1], || BlockState::AIR)),
+            (2, 0) => Some(inst_block(cap[2], || BlockState::AIR)),
+            (2, 1) => Some(note_block(cap[2], || BlockState::AIR)),
             _ => None,
         };
         match (local_z, *self) {
@@ -329,20 +329,20 @@ impl Layout<bool> for Joint {
     /// The blocks a joint can draw: its chain stem, the repeater or bare wire its
     /// stem rides, the wire a node's cap climbs onto, and one note and instrument
     /// block per stored tone.
-    fn block_palette_with(&self, &south_bound: &bool) -> HashSet<BlockState> {
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, &south_bound: &bool) {
         use Facing::{North, South};
         let facing = if south_bound { South } else { North };
         let repeater = |delay: RedStoneTick| repeater(delay.to_string(), facing, false, false);
-        let mut palette = HashSet::from([chain_block()]);
+        out.insert(chain_block());
         match self.stem() {
-            0 => palette.insert(self.wire(south_bound)),
-            stem => palette.insert(repeater(stem)),
+            0 => out.insert(self.wire(south_bound)),
+            stem => out.insert(repeater(stem)),
         };
         if let Joint::Hold { cap, .. } = *self {
-            palette.insert(repeater(cap));
+            out.insert(repeater(cap));
         }
         if matches!(self, Joint::Node { .. } | Joint::DelayedNode { .. }) {
-            palette.insert(Self::lifted_wire());
+            out.insert(Self::lifted_wire());
         }
         let caps: &[Option<Tone>] = match self {
             Joint::Hold { .. } => &[],
@@ -350,10 +350,9 @@ impl Layout<bool> for Joint {
             Joint::Sink { cap, .. } | Joint::DelayedSink { cap, .. } => cap,
         };
         for tone in caps.iter().flatten() {
-            palette.insert(note_block(Some(tone), air));
-            palette.insert(inst_block(Some(tone), air));
+            out.insert(note_block(Some(tone), || BlockState::AIR));
+            out.insert(inst_block(Some(tone), || BlockState::AIR));
         }
-        palette
     }
 }
 

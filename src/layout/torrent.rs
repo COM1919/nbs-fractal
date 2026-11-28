@@ -1,9 +1,9 @@
 //! Torrent layout for NBS song projection.
 
+use super::Layout;
+use super::base::{signed, size_of};
 use super::blocks::{Facing, WireConn, chain_block, inst_block, note_block, repeater, wire_state};
 use super::compose::{EvenlyArranged, Overlaid};
-use super::{Layout, air};
-use super::{signed, size_of};
 use crate::{BlockPos, BlockSize, BlockState, playable};
 use litematica::model::document::Document;
 use litematica::task::decompress::gzip_with_limit;
@@ -232,8 +232,8 @@ impl Layout<()> for TorrentLayout {
         self.inner.size_with(&self.tracks)
     }
 
-    fn block_palette_with(&self, _ctx: &()) -> HashSet<BlockState> {
-        self.inner.block_palette_with(&self.tracks)
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _ctx: &()) {
+        self.inner.block_palette_with(out, &self.tracks)
     }
 }
 
@@ -284,13 +284,8 @@ impl<Ctx> Layout<Ctx> for Linkage {
     }
 
     /// The embedded projection's own palette, read straight back out.
-    fn block_palette_with(&self, _ctx: &Ctx) -> HashSet<BlockState> {
-        self.0.regions[0]
-            .palette()
-            .states()
-            .iter()
-            .cloned()
-            .collect()
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _ctx: &Ctx) {
+        out.extend(self.0.regions[0].palette().states().iter().cloned());
     }
 }
 
@@ -324,8 +319,8 @@ impl Layout<Vec<(i32, i32)>> for Template {
         // the position sits on picks the block.
         let voice = self.slots.get(&(tx, ty, lx));
         match (voice, ly) {
-            (Some(tone), 0) => return Some(note_block(Some(tone), air)),
-            (Some(tone), -1) => return Some(inst_block(Some(tone), air)),
+            (Some(tone), 0) => return Some(note_block(Some(tone), || BlockState::AIR)),
+            (Some(tone), -1) => return Some(inst_block(Some(tone), || BlockState::AIR)),
             (Some(_), -2) => return Some(barrier()),
             _ => { /* nothing */ }
         }
@@ -352,19 +347,18 @@ impl Layout<Vec<(i32, i32)>> for Template {
 
     /// The blocks a slice can draw: the fixed circuit row plus one note and one
     /// instrument block per stored voice.
-    fn block_palette_with(&self, _tracks: &Vec<(i32, i32)>) -> HashSet<BlockState> {
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _tracks: &Vec<(i32, i32)>) {
         use WireConn::*;
-        let mut palette = HashSet::from([
+        out.extend([
             drive_repeater(),
             barrier(),
             chain_block(),
             wire_state(Idle, Idle, Side, Side, "0"),
         ]);
         for tone in self.slots.values() {
-            palette.insert(note_block(Some(tone), air));
-            palette.insert(inst_block(Some(tone), air));
+            out.insert(note_block(Some(tone), || BlockState::AIR));
+            out.insert(inst_block(Some(tone), || BlockState::AIR));
         }
-        palette
     }
 }
 

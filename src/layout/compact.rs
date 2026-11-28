@@ -1,9 +1,10 @@
 //! Compact note block layouts for NBS song projection.
 
+use super::Layout;
 use super::bamboo::{Events, Joint, State};
+use super::base::{counts, size_of};
 use super::blocks::{Facing, WireConn, chain_block, inst_block, note_block, repeater, wire_state};
 use super::compose::{Clipped, EvenlyArranged, Overlaid, Provided, WithFloor};
-use super::{Layout, air, counts, size_of};
 use crate::{BlockPos, BlockSize, BlockState, RedStoneTick, forward_layout};
 use rsnbs::note::Tone;
 use std::collections::HashSet;
@@ -312,15 +313,15 @@ impl Layout<Frame> for Turn {
         let sink = |cap: [Option<Tone>; 2]| match (local_x, pos.y) {
             (1, 0) => Some(inst_block(cap[0], chain_block)),
             (1, 1) => Some(note_block(cap[0], chain_block)),
-            (0, 0) => Some(inst_block(cap[1], air)),
-            (0, 1) => Some(note_block(cap[1], air)),
+            (0, 0) => Some(inst_block(cap[1], || BlockState::AIR)),
+            (0, 1) => Some(note_block(cap[1], || BlockState::AIR)),
             _ => None,
         };
         let node = |cap: Option<Tone>| match (local_x, pos.y) {
             (1, 0 | 1) => Some(chain_block()),
             (1, 2) => Some(Self::node_wire(frame)),
-            (0, 0) => Some(inst_block(cap, air)),
-            (0, 1) => Some(note_block(cap, air)),
+            (0, 0) => Some(inst_block(cap, || BlockState::AIR)),
+            (0, 1) => Some(note_block(cap, || BlockState::AIR)),
             _ => None,
         };
         match (local_x, *self) {
@@ -337,27 +338,26 @@ impl Layout<Frame> for Turn {
 
     /// The blocks a turn can draw: its stem repeater, the wire it rides on, and
     /// one note and instrument block per stored tone.
-    fn block_palette_with(&self, frame: &Frame) -> HashSet<BlockState> {
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, frame: &Frame) {
         use Facing::East;
-        let mut palette = HashSet::from([chain_block()]);
+        out.insert(chain_block());
         for local_x in 2..=frame.width - 1 {
-            palette.insert(self.wire(local_x, frame));
+            out.insert(self.wire(local_x, frame));
         }
         if matches!(self, Self::Node { .. }) {
-            palette.insert(Self::node_wire(frame));
+            out.insert(Self::node_wire(frame));
         }
         if self.stem() > 0 {
-            palette.insert(repeater(self.stem().to_string(), East, false, false));
+            out.insert(repeater(self.stem().to_string(), East, false, false));
         }
         let caps: &[Option<Tone>] = match self {
             Self::Sink { cap, .. } => cap,
             Self::Node { cap, .. } => std::slice::from_ref(cap),
         };
         for tone in caps.iter().flatten() {
-            palette.insert(note_block(Some(tone), air));
-            palette.insert(inst_block(Some(tone), air));
+            out.insert(note_block(Some(tone), || BlockState::AIR));
+            out.insert(inst_block(Some(tone), || BlockState::AIR));
         }
-        palette
     }
 }
 
@@ -370,8 +370,8 @@ impl Layout<Frame> for Joint {
         Layout::size_with(self, &frame.south_bound)
     }
 
-    fn block_palette_with(&self, frame: &Frame) -> HashSet<BlockState> {
-        Layout::block_palette_with(self, &frame.south_bound)
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, frame: &Frame) {
+        Layout::block_palette_with(self, out, &frame.south_bound)
     }
 }
 

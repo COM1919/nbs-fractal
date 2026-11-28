@@ -1,8 +1,7 @@
 //! Composite layouts: wrappers that position other layouts relative to one
 //! another, and the floor they may stand on.
 
-use super::base::{Axis, Layout, Mask};
-use super::base::{signed, size_of};
+use super::base::{Axis, Layout, Mask, signed, size_of};
 use crate::{BlockPos, BlockSize, BlockState};
 use std::collections::HashSet;
 
@@ -36,8 +35,8 @@ impl<Ctx, L: Layout<Ctx>> Layout<()> for Provided<Ctx, L> {
         self.inner.size_with(&self.ctx)
     }
 
-    fn block_palette_with(&self, _ctx: &()) -> HashSet<BlockState> {
-        self.inner.block_palette_with(&self.ctx)
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _ctx: &()) {
+        self.inner.block_palette_with(out, &self.ctx)
     }
 }
 
@@ -147,12 +146,10 @@ impl<Ctx, L: Layout<Ctx>> Layout<Ctx> for Arranged<L> {
     }
 
     /// The union of every band's palette.
-    fn block_palette_with(&self, ctx: &Ctx) -> HashSet<BlockState> {
-        let mut palette = HashSet::new();
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: &Ctx) {
         for (layout, _) in &self.bands {
-            palette.extend(layout.block_palette_with(ctx));
+            layout.block_palette_with(out, ctx);
         }
-        palette
     }
 }
 
@@ -181,8 +178,8 @@ impl<Ctx, L: Layout<Ctx>> Layout<Ctx> for EdgeArranged<L> {
         self.0.size_with(ctx)
     }
 
-    fn block_palette_with(&self, ctx: &Ctx) -> HashSet<BlockState> {
-        self.0.block_palette_with(ctx)
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: &Ctx) {
+        self.0.block_palette_with(out, ctx)
     }
 }
 
@@ -262,12 +259,10 @@ where
     }
 
     /// The union of every item's palette.
-    fn block_palette_with(&self, ctx: &Ctx) -> HashSet<BlockState> {
-        let mut palette = HashSet::new();
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: &Ctx) {
         for (_, item) in &self.items {
-            palette.extend(item.block_palette_with(ctx));
+            item.block_palette_with(out, ctx);
         }
-        palette
     }
 }
 
@@ -354,12 +349,10 @@ impl<Ctx, L: Layout<Ctx>> Layout<Ctx> for EvenlyArranged<L> {
     }
 
     /// The union of every item's palette.
-    fn block_palette_with(&self, ctx: &Ctx) -> HashSet<BlockState> {
-        let mut palette = HashSet::new();
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: &Ctx) {
         for item in &self.items {
-            palette.extend(item.block_palette_with(ctx));
+            item.block_palette_with(out, ctx);
         }
-        palette
     }
 }
 
@@ -420,10 +413,9 @@ impl<Ctx, A: Layout<Ctx>, B: Layout<Ctx>> Layout<Ctx> for Overlaid<A, B> {
     }
 
     /// The union of both sub-layouts' palettes.
-    fn block_palette_with(&self, ctx: &Ctx) -> HashSet<BlockState> {
-        let mut palette = self.first.1.block_palette_with(ctx);
-        palette.extend(self.second.1.block_palette_with(ctx));
-        palette
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: &Ctx) {
+        self.first.1.block_palette_with(out, ctx);
+        self.second.1.block_palette_with(out, ctx);
     }
 }
 
@@ -474,8 +466,8 @@ impl<Ctx, L: Layout<Ctx>> Layout<Ctx> for Reverse<L> {
     }
 
     /// The inner palette: mirroring moves cells, it draws no new block.
-    fn block_palette_with(&self, ctx: &Ctx) -> HashSet<BlockState> {
-        self.layout.block_palette_with(ctx)
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: &Ctx) {
+        self.layout.block_palette_with(out, ctx)
     }
 }
 
@@ -516,10 +508,9 @@ impl<Ctx, L: Layout<Ctx>> Layout<Ctx> for WithFloor<L> {
 
     /// The inner palette plus the floor block, the only block this wrapper adds
     /// on top of what the inner layout draws.
-    fn block_palette_with(&self, ctx: &Ctx) -> HashSet<BlockState> {
-        let mut palette = self.layout.block_palette_with(ctx);
-        palette.insert(floor_block());
-        palette
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: &Ctx) {
+        self.layout.block_palette_with(out, ctx);
+        out.insert(floor_block());
     }
 }
 
@@ -578,8 +569,8 @@ impl<Ctx, L: Layout<Ctx>> Layout<Ctx> for Clipped<L> {
     }
 
     /// The inner palette: clipping only drops cells, it draws no new block.
-    fn block_palette_with(&self, ctx: &Ctx) -> HashSet<BlockState> {
-        self.layout.block_palette_with(ctx)
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: &Ctx) {
+        self.layout.block_palette_with(out, ctx)
     }
 }
 
@@ -601,14 +592,14 @@ fn floor_block() -> BlockState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::{LayoutExt, air};
+    use crate::layout::LayoutExt;
 
     /// A solid cuboid filling its whole box.
     struct Solid(BlockPos);
 
     impl Layout<()> for Solid {
         fn block_at_with(&self, pos: BlockPos, ctx: &()) -> Option<BlockState> {
-            self.contains_with(pos, ctx).then(air)
+            self.contains_with(pos, ctx).then_some(BlockState::AIR)
         }
 
         fn size_with(&self, _ctx: &()) -> BlockSize {
