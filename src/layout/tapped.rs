@@ -88,8 +88,8 @@ impl TappedLayout {
         layouts.reverse();
 
         // arrange both sides
-        let control = EdgeArranged::new(tap_lines, Axis::Elevation, 0, Axis::Easting.unit(), &());
-        let playing = Arranged::new(layouts, Axis::Elevation, 0, &());
+        let control = EdgeArranged::new(tap_lines, Axis::Elevation, 0, Axis::Easting.unit(), ());
+        let playing = Arranged::new(layouts, Axis::Elevation, 0, ());
 
         // composite bounding box
         let control_size = signed(control.size());
@@ -111,7 +111,7 @@ impl TappedLayout {
 }
 
 impl Layout<()> for TappedLayout {
-    fn block_at_with(&self, pos: BlockPos, _ctx: &()) -> Option<BlockState> {
+    fn block_at_with(&self, pos: BlockPos, _ctx: ()) -> Option<BlockState> {
         let control = self.control_size;
         let side = pos.x < control.x;
 
@@ -126,14 +126,14 @@ impl Layout<()> for TappedLayout {
         (local.y < size.y && local.z < size.z).then(dispatch)?
     }
 
-    fn size_with(&self, _ctx: &()) -> BlockSize {
+    fn size_with(&self, _ctx: ()) -> BlockSize {
         self.size
     }
 
     /// The control lines and the playing units together.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _ctx: &()) {
-        self.control.block_palette_with(out, &());
-        self.playing.block_palette_with(out, &());
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _ctx: ()) {
+        self.control.block_palette_with(out, ());
+        self.playing.block_palette_with(out, ());
     }
 }
 
@@ -165,7 +165,7 @@ impl TapLine {
             taps.extend(Tap::row(gap, repeater_coarse, max_gain));
         }
 
-        let delays = EdgeArranged::new(taps, Axis::Southing, 0, Axis::Easting.unit(), &());
+        let delays = EdgeArranged::new(taps, Axis::Southing, 0, Axis::Easting.unit(), ());
         let inner = signed(delays.size());
         let width = inner.x.max(if switch { 5 } else { 2 });
 
@@ -213,19 +213,19 @@ impl TapLine {
 }
 
 impl Layout<()> for TapLine {
-    fn block_at_with(&self, pos: BlockPos, ctx: &()) -> Option<BlockState> {
+    fn block_at_with(&self, pos: BlockPos, ctx: ()) -> Option<BlockState> {
         match pos.z == 0 {
             true => self.port(pos),
             false => self.delays.get_block_with(pos - self.anchor, ctx),
         }
     }
 
-    fn size_with(&self, _ctx: &()) -> BlockSize {
+    fn size_with(&self, _ctx: ()) -> BlockSize {
         self.size
     }
 
     /// The port's fixed hardware, plus every delay element's palette.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: &()) {
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: ()) {
         use WireConn::*;
         let (switch_west, switch_south) = match self.switch {
             true => (Side, Idle),
@@ -259,7 +259,7 @@ impl<L> Segmented<L> {
     /// Places `items` so that item `i` starts at its rounded share of `tail`,
     /// the anchor of the last one. A query tries at most `depth` candidates,
     /// the one nearest to it first.
-    pub fn new<Ctx, I>(items: I, tail: BlockPos, depth: usize, ctx: &Ctx) -> Self
+    pub fn new<Ctx: Copy, I>(items: I, tail: BlockPos, depth: usize, ctx: Ctx) -> Self
     where
         I: IntoIterator<Item = L>,
         L: Layout<Ctx>,
@@ -283,17 +283,17 @@ impl<L> Segmented<L> {
     }
 }
 
-impl<Ctx, L: Layout<Ctx>> Layout<Ctx> for Segmented<L> {
-    fn block_at_with(&self, pos: BlockPos, ctx: &Ctx) -> Option<BlockState> {
+impl<Ctx: Copy, L: Layout<Ctx>> Layout<Ctx> for Segmented<L> {
+    fn block_at_with(&self, pos: BlockPos, ctx: Ctx) -> Option<BlockState> {
         self.inner.block_at_with(pos, ctx)
     }
 
-    fn size_with(&self, ctx: &Ctx) -> BlockSize {
+    fn size_with(&self, ctx: Ctx) -> BlockSize {
         self.inner.size_with(ctx)
     }
 
     /// The union of every band's palette.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: &Ctx) {
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: Ctx) {
         self.inner.block_palette_with(out, ctx);
     }
 }

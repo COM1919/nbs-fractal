@@ -78,7 +78,7 @@ impl Tap {
             chain_size.z.max(bus_size.z),
         );
         let anchor = BlockPos::new(chain_size.x, 0, 0);
-        let inner = Overlaid::new(BlockPos::ORIGIN, chain, anchor, bus, size_of(size), &());
+        let inner = Overlaid::new(BlockPos::ORIGIN, chain, anchor, bus, size_of(size), ());
         Self { inner }
     }
 
@@ -89,15 +89,15 @@ impl Tap {
 }
 
 impl Layout<()> for Tap {
-    fn block_at_with(&self, pos: BlockPos, ctx: &()) -> Option<BlockState> {
+    fn block_at_with(&self, pos: BlockPos, ctx: ()) -> Option<BlockState> {
         self.inner.block_at_with(pos, ctx)
     }
 
-    fn size_with(&self, ctx: &()) -> BlockSize {
+    fn size_with(&self, ctx: ()) -> BlockSize {
         self.inner.size_with(ctx)
     }
 
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: &()) {
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: ()) {
         self.inner.block_palette_with(out, ctx)
     }
 }
@@ -135,7 +135,7 @@ impl Bus {
 }
 
 impl Layout<()> for Bus {
-    fn block_at_with(&self, pos: BlockPos, _ctx: &()) -> Option<BlockState> {
+    fn block_at_with(&self, pos: BlockPos, _ctx: ()) -> Option<BlockState> {
         match (pos.z, pos.y) {
             (0, 2) => Some(Self::lane(self.front)),
             (1, 2) => Some(Self::lane(self.back)),
@@ -144,12 +144,12 @@ impl Layout<()> for Bus {
         }
     }
 
-    fn size_with(&self, _ctx: &()) -> BlockSize {
+    fn size_with(&self, _ctx: ()) -> BlockSize {
         BlockSize::new(1, 4, 2)
     }
 
     /// Both lane states.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _ctx: &()) {
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _ctx: ()) {
         out.insert(chain_block());
         for lane in [self.front, self.back] {
             out.insert(Self::lane(lane));
@@ -180,7 +180,7 @@ impl Chain {
 }
 
 impl Layout<()> for Chain {
-    fn block_at_with(&self, pos: BlockPos, _ctx: &()) -> Option<BlockState> {
+    fn block_at_with(&self, pos: BlockPos, _ctx: ()) -> Option<BlockState> {
         use WireConn::*;
         let (back, delay) = (self.columns() + 1 - pos.x, self.delay);
         let res = (delay + 6) % 8 + 1;
@@ -205,12 +205,12 @@ impl Layout<()> for Chain {
         }
     }
 
-    fn size_with(&self, _ctx: &()) -> BlockSize {
+    fn size_with(&self, _ctx: ()) -> BlockSize {
         counts(self.columns(), 4, 2)
     }
 
     /// Every state the run draws.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _ctx: &()) {
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _ctx: ()) {
         use Facing::{East, West};
         use WireConn::*;
         let delay = self.delay;

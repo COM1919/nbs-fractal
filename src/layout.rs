@@ -28,26 +28,27 @@ mod base {
     /// A queryable projection layout, generic over the context its parent declares.
     ///
     /// `Ctx` is the shared knowledge a subtree is read within: a parent picks the
-    /// type and hands out one value, and every query receives a borrow of it, so a
-    /// leaf can read what only its ancestors know without holding its own copy. A
-    /// layout whose context is erased implements `Layout<()>`, the context of the
-    /// writer and of every finished layout.
+    /// type and hands out one value, which every query receives by copy, so a leaf
+    /// can read what only its ancestors know without holding its own copy. A parent
+    /// that means to lend rather than duplicate picks a reference type, whose copies
+    /// are borrows. A layout whose context is erased implements `Layout<()>`, the
+    /// context of the writer and of every finished layout.
     ///
-    /// Every query is named `*_with` and reads a borrow of `Ctx`. A layout whose
+    /// Every query is named `*_with` and takes `Ctx` by value. A layout whose
     /// context is `()` gets the plain queries and the projection materialization of
     /// [`LayoutExt`] for free, so a finished layout reads as `layout.size()`.
-    pub trait Layout<Ctx = ()> {
+    pub trait Layout<Ctx: Copy = ()> {
         /// Block at the given world position, read within `ctx`, assumed in bounds.
-        fn block_at_with(&self, pos: BlockPos, ctx: &Ctx) -> Option<BlockState>;
+        fn block_at_with(&self, pos: BlockPos, ctx: Ctx) -> Option<BlockState>;
 
         /// Extent of the bounding box, read within `ctx`.
         ///
         /// A cell count, never a coordinate: no axis can be negative, and the
         /// origin is the near corner.
-        fn size_with(&self, ctx: &Ctx) -> BlockSize;
+        fn size_with(&self, ctx: Ctx) -> BlockSize;
 
         /// Block at the given world position; `None` when it misses the bounding box.
-        fn get_block_with(&self, pos: BlockPos, ctx: &Ctx) -> Option<BlockState> {
+        fn get_block_with(&self, pos: BlockPos, ctx: Ctx) -> Option<BlockState> {
             match self.contains_with(pos, ctx) {
                 true => self.block_at_with(pos, ctx),
                 false => None,
@@ -55,12 +56,12 @@ mod base {
         }
 
         /// Block at the given world position, or air where the layout is empty.
-        fn get_block_or_air_with(&self, pos: BlockPos, ctx: &Ctx) -> BlockState {
+        fn get_block_or_air_with(&self, pos: BlockPos, ctx: Ctx) -> BlockState {
             self.get_block_with(pos, ctx).unwrap_or(BlockState::AIR)
         }
 
         /// Whether `pos` is inside the bounding box.
-        fn contains_with(&self, pos: BlockPos, ctx: &Ctx) -> bool {
+        fn contains_with(&self, pos: BlockPos, ctx: Ctx) -> bool {
             self.size_with(ctx).contains(pos)
         }
 
@@ -73,7 +74,7 @@ mod base {
         /// [`get_block_or_air_with`](Self::get_block_or_air_with). A container
         /// forwards to its children instead, so a whole tree fills the caller's one
         /// set rather than building a set per node and copying it upward.
-        fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: &Ctx) {
+        fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: Ctx) {
             // Insert one by one: `collect` would reserve the box's whole volume
             // from the iterator's size hint, however few blocks it ends up holding.
             for pos in self.size_with(ctx).cartesian_positions() {
@@ -92,27 +93,27 @@ mod base {
     pub trait LayoutExt: Layout<()> {
         /// Block at the given world position, assumed in bounds.
         fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
-            self.block_at_with(pos, &())
+            self.block_at_with(pos, ())
         }
 
         /// Extent of the bounding box.
         fn size(&self) -> BlockSize {
-            self.size_with(&())
+            self.size_with(())
         }
 
         /// Block at the given world position; `None` when it misses the bounding box.
         fn get_block(&self, pos: BlockPos) -> Option<BlockState> {
-            self.get_block_with(pos, &())
+            self.get_block_with(pos, ())
         }
 
         /// Block at the given world position, or air where the layout is empty.
         fn get_block_or_air(&self, pos: BlockPos) -> BlockState {
-            self.get_block_or_air_with(pos, &())
+            self.get_block_or_air_with(pos, ())
         }
 
         /// Whether `pos` is inside the bounding box.
         fn contains(&self, pos: BlockPos) -> bool {
-            self.contains_with(pos, &())
+            self.contains_with(pos, ())
         }
 
         /// The block states this instance owns, gathered into a fresh set.
@@ -120,7 +121,7 @@ mod base {
         /// The writer alone fixes the id order, so the set need not be ordered.
         fn block_palette(&self) -> HashSet<BlockState> {
             let mut out = HashSet::new();
-            self.block_palette_with(&mut out, &());
+            self.block_palette_with(&mut out, ());
             out
         }
 
@@ -136,26 +137,26 @@ mod base {
 
     impl<T: Layout<()>> LayoutExt for T {}
 
-    impl<Ctx> Layout<Ctx> for () {
-        fn block_at_with(&self, _pos: BlockPos, _ctx: &Ctx) -> Option<BlockState> {
+    impl<Ctx: Copy> Layout<Ctx> for () {
+        fn block_at_with(&self, _pos: BlockPos, _ctx: Ctx) -> Option<BlockState> {
             None
         }
 
-        fn size_with(&self, _ctx: &Ctx) -> BlockSize {
+        fn size_with(&self, _ctx: Ctx) -> BlockSize {
             BlockSize::new(0, 0, 0)
         }
     }
 
-    impl<Ctx> Layout<Ctx> for Box<dyn Layout<Ctx> + '_> {
-        fn block_at_with(&self, pos: BlockPos, ctx: &Ctx) -> Option<BlockState> {
+    impl<Ctx: Copy> Layout<Ctx> for Box<dyn Layout<Ctx> + '_> {
+        fn block_at_with(&self, pos: BlockPos, ctx: Ctx) -> Option<BlockState> {
             self.as_ref().block_at_with(pos, ctx)
         }
 
-        fn size_with(&self, ctx: &Ctx) -> BlockSize {
+        fn size_with(&self, ctx: Ctx) -> BlockSize {
             self.as_ref().size_with(ctx)
         }
 
-        fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: &Ctx) {
+        fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: Ctx) {
             self.as_ref().block_palette_with(out, ctx)
         }
     }
@@ -181,19 +182,19 @@ mod base {
                 fn block_at_with(
                     &self,
                     pos: $crate::BlockPos,
-                    ctx: &$ctx,
+                    ctx: $ctx,
                 ) -> Option<$crate::BlockState> {
                     self.$field.block_at_with(pos, ctx)
                 }
 
-                fn size_with(&self, ctx: &$ctx) -> $crate::BlockSize {
+                fn size_with(&self, ctx: $ctx) -> $crate::BlockSize {
                     self.$field.size_with(ctx)
                 }
 
                 fn block_palette_with(
                     &self,
                     out: &mut ::std::collections::HashSet<$crate::BlockState>,
-                    ctx: &$ctx,
+                    ctx: $ctx,
                 ) {
                     self.$field.block_palette_with(out, ctx)
                 }

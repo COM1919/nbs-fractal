@@ -25,7 +25,7 @@ struct Sample;
 const SIZE: BlockSize = BlockSize::new(4, 3, 3);
 
 impl Layout<()> for Sample {
-    fn block_at_with(&self, pos: BlockPos, _ctx: &()) -> Option<BlockState> {
+    fn block_at_with(&self, pos: BlockPos, _ctx: ()) -> Option<BlockState> {
         let harp = [("instrument", "harp"), ("note", "12"), ("powered", "false")];
         let repeater = [
             ("delay", "1"),
@@ -42,7 +42,7 @@ impl Layout<()> for Sample {
         }
     }
 
-    fn size_with(&self, _ctx: &()) -> BlockSize {
+    fn size_with(&self, _ctx: ()) -> BlockSize {
         SIZE
     }
 }

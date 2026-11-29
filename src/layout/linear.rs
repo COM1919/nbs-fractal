@@ -34,7 +34,7 @@ impl MultiLinearLayout {
             LinearLayout::from_cells(cells, scale, None, 0)
         });
         let pitch = BlockPos::new(scale.width() + gap as i32, 0, 0);
-        Self(EvenlyArranged::new(layouts, pitch, &()))
+        Self(EvenlyArranged::new(layouts, pitch, ()))
     }
 }
 
@@ -67,7 +67,7 @@ impl StackedLinearLayout {
             layer.map(|layout| WithFloor::new(layout, full))
         });
         let pitch = BlockPos::new(0, 4, 0);
-        Self(EvenlyArranged::new(layouts, pitch, &()))
+        Self(EvenlyArranged::new(layouts, pitch, ()))
     }
 }
 
@@ -125,9 +125,9 @@ impl LinearLayout {
                 Row::new(region, scale, width, index > 0, index % 2 == 0, row_length)
             });
             Some(Self(Clipped::new(
-                EvenlyArranged::new(rows, pitch, &()),
+                EvenlyArranged::new(rows, pitch, ()),
                 clip,
-                &(),
+                (),
             )))
         })
     }
@@ -160,19 +160,12 @@ impl Row {
             width,
             south_bound,
         };
-        let cells = EvenlyArranged::new(templates, pitch, &frame);
+        let cells = EvenlyArranged::new(templates, pitch, frame);
         let turn = Turn::new(leading_turn);
-        let size = BlockPos::new(width, signed(cells.size_with(&frame)).y, depth);
+        let size = BlockPos::new(width, signed(cells.size_with(frame)).y, depth);
         let turn_anchor = BlockPos::new(0, 0, if south_bound { 0 } else { -1 });
         let cells_anchor = BlockPos::new(-1, 0, if south_bound { 1 } else { -2 });
-        let inner = Overlaid::new(
-            turn_anchor,
-            turn,
-            cells_anchor,
-            cells,
-            size_of(size),
-            &frame,
-        );
+        let inner = Overlaid::new(turn_anchor, turn, cells_anchor, cells, size_of(size), frame);
         Self(Provided::new(frame, inner))
     }
 }
@@ -333,6 +326,7 @@ impl ScaleMode {
 
 /// The row-level context every template and turn in a row is read within: the
 /// scale its cells are cut at, the width it spans, and which way it faces.
+#[derive(Clone, Copy)]
 struct Frame {
     scale: ScaleMode,
     width: i32,
@@ -386,7 +380,7 @@ impl Template {
 }
 
 impl Layout<Frame> for Template {
-    fn block_at_with(&self, pos: BlockPos, frame: &Frame) -> Option<BlockState> {
+    fn block_at_with(&self, pos: BlockPos, frame: Frame) -> Option<BlockState> {
         use self::{Branch::*, Facing::*};
         let south_bound = frame.south_bound;
         let local_z = if south_bound { pos.z } else { 2 - pos.z };
@@ -427,13 +421,13 @@ impl Layout<Frame> for Template {
         }
     }
 
-    fn size_with(&self, frame: &Frame) -> BlockSize {
+    fn size_with(&self, frame: Frame) -> BlockSize {
         counts(frame.scale.width(), 2, 3)
     }
 
     /// The blocks a cell can draw: its fixed circuit row, the branch hardware its
     /// shape calls for, and one note and instrument block per stored tone.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, frame: &Frame) {
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, frame: Frame) {
         use Facing::{North, South};
         let facing = match frame.south_bound {
             true => South,
@@ -474,7 +468,7 @@ impl Turn {
 }
 
 impl Layout<Frame> for Turn {
-    fn block_at_with(&self, pos: BlockPos, frame: &Frame) -> Option<BlockState> {
+    fn block_at_with(&self, pos: BlockPos, frame: Frame) -> Option<BlockState> {
         use self::WireConn::*;
         if !self.connected {
             return Option::None;
@@ -488,12 +482,12 @@ impl Layout<Frame> for Turn {
         }
     }
 
-    fn size_with(&self, frame: &Frame) -> BlockSize {
+    fn size_with(&self, frame: Frame) -> BlockSize {
         counts(frame.width, 2, 1)
     }
 
     /// The blocks a turn can draw: its connector wires and the chain it rides on.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _frame: &Frame) {
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _frame: Frame) {
         if !self.connected {
             return;
         }

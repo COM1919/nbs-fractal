@@ -30,7 +30,7 @@ impl MultiFishboneLayout {
             .into_iter()
             .flat_map(|notes| FishboneLayout::new(notes, song_length));
         let pitch = BlockPos::new(8 + gap as i32, 0, 0);
-        Self(EvenlyArranged::new(layouts, pitch, &()))
+        Self(EvenlyArranged::new(layouts, pitch, ()))
     }
 }
 
@@ -76,7 +76,7 @@ impl FishboneLayout {
 
         lanes.into_iter().map(|columns| {
             let templates = columns.into_iter().map(Template::new);
-            Self(EvenlyArranged::new(templates, BlockPos::new(0, 0, 2), &()))
+            Self(EvenlyArranged::new(templates, BlockPos::new(0, 0, 2), ()))
         })
     }
 }
@@ -120,8 +120,8 @@ impl Template {
     }
 }
 
-impl<Ctx> Layout<Ctx> for Template {
-    fn block_at_with(&self, pos: BlockPos, _ctx: &Ctx) -> Option<BlockState> {
+impl<Ctx: Copy> Layout<Ctx> for Template {
+    fn block_at_with(&self, pos: BlockPos, _ctx: Ctx) -> Option<BlockState> {
         use Facing::{East, South};
         use WireConn::*;
         let g = pos.x as usize / 2;
@@ -160,13 +160,13 @@ impl<Ctx> Layout<Ctx> for Template {
         main(pos.y).or_else(|| branch(pos.y))
     }
 
-    fn size_with(&self, _ctx: &Ctx) -> BlockSize {
+    fn size_with(&self, _ctx: Ctx) -> BlockSize {
         BlockSize::new(8, 2, 3)
     }
 
     /// The blocks a cell can draw: the spine and clock pass-through, one rib per
     /// group, and one note and instrument block per stored tone.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _ctx: &Ctx) {
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _ctx: Ctx) {
         use Facing::{East, South};
         use WireConn::*;
         out.extend([

@@ -26,17 +26,17 @@ impl<Ctx, L> Provided<Ctx, L> {
     }
 }
 
-impl<Ctx, L: Layout<Ctx>> Layout<()> for Provided<Ctx, L> {
-    fn block_at_with(&self, pos: BlockPos, _ctx: &()) -> Option<BlockState> {
-        self.inner.block_at_with(pos, &self.ctx)
+impl<Ctx: Copy, L: Layout<Ctx>> Layout<()> for Provided<Ctx, L> {
+    fn block_at_with(&self, pos: BlockPos, _ctx: ()) -> Option<BlockState> {
+        self.inner.block_at_with(pos, self.ctx)
     }
 
-    fn size_with(&self, _ctx: &()) -> BlockSize {
-        self.inner.size_with(&self.ctx)
+    fn size_with(&self, _ctx: ()) -> BlockSize {
+        self.inner.size_with(self.ctx)
     }
 
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _ctx: &()) {
-        self.inner.block_palette_with(out, &self.ctx)
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _ctx: ()) {
+        self.inner.block_palette_with(out, self.ctx)
     }
 }
 
@@ -70,7 +70,7 @@ pub struct Arranged<L> {
 impl<L> Arranged<L> {
     /// Places `layouts` along `axis`, each anchored `gap` past the far edge of
     /// the previous one.
-    pub fn new<Ctx, I>(layouts: I, axis: Axis, gap: i32, ctx: &Ctx) -> Self
+    pub fn new<Ctx: Copy, I>(layouts: I, axis: Axis, gap: i32, ctx: Ctx) -> Self
     where
         I: IntoIterator<Item = L>,
         L: Layout<Ctx>,
@@ -125,8 +125,8 @@ impl<L> Arranged<L> {
     }
 }
 
-impl<Ctx, L: Layout<Ctx>> Layout<Ctx> for Arranged<L> {
-    fn block_at_with(&self, pos: BlockPos, ctx: &Ctx) -> Option<BlockState> {
+impl<Ctx: Copy, L: Layout<Ctx>> Layout<Ctx> for Arranged<L> {
+    fn block_at_with(&self, pos: BlockPos, ctx: Ctx) -> Option<BlockState> {
         let along = self.axis.unit().dot(pos);
         let (first, last) = match self.ordered {
             true => (
@@ -141,12 +141,12 @@ impl<Ctx, L: Layout<Ctx>> Layout<Ctx> for Arranged<L> {
         })
     }
 
-    fn size_with(&self, _ctx: &Ctx) -> BlockSize {
+    fn size_with(&self, _ctx: Ctx) -> BlockSize {
         self.size
     }
 
     /// The union of every band's palette.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: &Ctx) {
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: Ctx) {
         for (layout, _) in &self.bands {
             layout.block_palette_with(out, ctx);
         }
@@ -158,7 +158,7 @@ pub struct EdgeArranged<L>(Reverse<Arranged<Reverse<L>>>);
 
 impl<L> EdgeArranged<L> {
     /// `align` is passed to both inner (per-sub-layout) and outer (whole) Reverse.
-    pub fn new<Ctx, I>(layouts: I, axis: Axis, gap: i32, align: Mask, ctx: &Ctx) -> Self
+    pub fn new<Ctx: Copy, I>(layouts: I, axis: Axis, gap: i32, align: Mask, ctx: Ctx) -> Self
     where
         I: IntoIterator<Item = L>,
         L: Layout<Ctx>,
@@ -169,16 +169,16 @@ impl<L> EdgeArranged<L> {
     }
 }
 
-impl<Ctx, L: Layout<Ctx>> Layout<Ctx> for EdgeArranged<L> {
-    fn block_at_with(&self, pos: BlockPos, ctx: &Ctx) -> Option<BlockState> {
+impl<Ctx: Copy, L: Layout<Ctx>> Layout<Ctx> for EdgeArranged<L> {
+    fn block_at_with(&self, pos: BlockPos, ctx: Ctx) -> Option<BlockState> {
         self.0.block_at_with(pos, ctx)
     }
 
-    fn size_with(&self, ctx: &Ctx) -> BlockSize {
+    fn size_with(&self, ctx: Ctx) -> BlockSize {
         self.0.size_with(ctx)
     }
 
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: &Ctx) {
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: Ctx) {
         self.0.block_palette_with(out, ctx)
     }
 }
@@ -219,7 +219,7 @@ pub struct Sequenced<L, K> {
 impl<L, K> Sequenced<L, K> {
     /// Places `items` at their anchors, as `sequence` addresses them, over the
     /// least box containing every anchored item as `ctx` measures them.
-    pub fn new<Ctx, I>(items: I, sequence: K, ctx: &Ctx) -> Self
+    pub fn new<Ctx: Copy, I>(items: I, sequence: K, ctx: Ctx) -> Self
     where
         I: IntoIterator<Item = (BlockPos, L)>,
         L: Layout<Ctx>,
@@ -241,12 +241,12 @@ impl<L, K> Sequenced<L, K> {
     }
 }
 
-impl<Ctx, L, K> Layout<Ctx> for Sequenced<L, K>
+impl<Ctx: Copy, L, K> Layout<Ctx> for Sequenced<L, K>
 where
     L: Layout<Ctx>,
     K: Sequence,
 {
-    fn block_at_with(&self, pos: BlockPos, ctx: &Ctx) -> Option<BlockState> {
+    fn block_at_with(&self, pos: BlockPos, ctx: Ctx) -> Option<BlockState> {
         let world = pos + self.origin;
         self.sequence.candidates(world).into_iter().find_map(|i| {
             let (anchor, item) = &self.items[i];
@@ -254,12 +254,12 @@ where
         })
     }
 
-    fn size_with(&self, _ctx: &Ctx) -> BlockSize {
+    fn size_with(&self, _ctx: Ctx) -> BlockSize {
         self.size
     }
 
     /// The union of every item's palette.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: &Ctx) {
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: Ctx) {
         for (_, item) in &self.items {
             item.block_palette_with(out, ctx);
         }
@@ -299,7 +299,7 @@ pub struct EvenlyArranged<L> {
 
 impl<L> EvenlyArranged<L> {
     /// Places item `i` at `i * pitch`, which must be non-zero.
-    pub fn new<Ctx, I>(items: I, pitch: BlockPos, ctx: &Ctx) -> Self
+    pub fn new<Ctx: Copy, I>(items: I, pitch: BlockPos, ctx: Ctx) -> Self
     where
         I: IntoIterator<Item = L>,
         L: Layout<Ctx>,
@@ -331,8 +331,8 @@ impl<L> EvenlyArranged<L> {
     }
 }
 
-impl<Ctx, L: Layout<Ctx>> Layout<Ctx> for EvenlyArranged<L> {
-    fn block_at_with(&self, pos: BlockPos, ctx: &Ctx) -> Option<BlockState> {
+impl<Ctx: Copy, L: Layout<Ctx>> Layout<Ctx> for EvenlyArranged<L> {
+    fn block_at_with(&self, pos: BlockPos, ctx: Ctx) -> Option<BlockState> {
         let local_pos = pos + self.anchor;
         let offset = self.pitch.dot(local_pos);
         let top = (offset - self.bias)
@@ -344,12 +344,12 @@ impl<Ctx, L: Layout<Ctx>> Layout<Ctx> for EvenlyArranged<L> {
             .find_map(|i| self.items[i as usize].get_block_with(local_pos - self.pitch * i, ctx))
     }
 
-    fn size_with(&self, _ctx: &Ctx) -> BlockSize {
+    fn size_with(&self, _ctx: Ctx) -> BlockSize {
         self.size
     }
 
     /// The union of every item's palette.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: &Ctx) {
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: Ctx) {
         for item in &self.items {
             item.block_palette_with(out, ctx);
         }
@@ -371,13 +371,13 @@ pub struct Overlaid<A, B> {
 
 impl<A, B> Overlaid<A, B> {
     /// Lays `first` over `second` at the given anchors, within a box of `size`.
-    pub fn new<Ctx>(
+    pub fn new<Ctx: Copy>(
         first_anchor: BlockPos,
         first: A,
         second_anchor: BlockPos,
         second: B,
         size: BlockSize,
-        ctx: &Ctx,
+        ctx: Ctx,
     ) -> Self
     where
         A: Layout<Ctx>,
@@ -399,8 +399,8 @@ impl<A, B> Overlaid<A, B> {
     }
 }
 
-impl<Ctx, A: Layout<Ctx>, B: Layout<Ctx>> Layout<Ctx> for Overlaid<A, B> {
-    fn block_at_with(&self, pos: BlockPos, ctx: &Ctx) -> Option<BlockState> {
+impl<Ctx: Copy, A: Layout<Ctx>, B: Layout<Ctx>> Layout<Ctx> for Overlaid<A, B> {
+    fn block_at_with(&self, pos: BlockPos, ctx: Ctx) -> Option<BlockState> {
         let (anchor, layout) = &self.first;
         layout.get_block_with(pos - *anchor, ctx).or_else(|| {
             let (anchor, layout) = &self.second;
@@ -408,12 +408,12 @@ impl<Ctx, A: Layout<Ctx>, B: Layout<Ctx>> Layout<Ctx> for Overlaid<A, B> {
         })
     }
 
-    fn size_with(&self, _ctx: &Ctx) -> BlockSize {
+    fn size_with(&self, _ctx: Ctx) -> BlockSize {
         self.size
     }
 
     /// The union of both sub-layouts' palettes.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: &Ctx) {
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: Ctx) {
         self.first.1.block_palette_with(out, ctx);
         self.second.1.block_palette_with(out, ctx);
     }
@@ -437,7 +437,7 @@ pub struct Reverse<L> {
 
 impl<L> Reverse<L> {
     /// Mirrors `layout` on the axes that `sign` marks.
-    pub fn new<Ctx>(layout: L, sign: Mask, ctx: &Ctx) -> Self
+    pub fn new<Ctx: Copy>(layout: L, sign: Mask, ctx: Ctx) -> Self
     where
         L: Layout<Ctx>,
     {
@@ -451,8 +451,8 @@ impl<L> Reverse<L> {
     }
 }
 
-impl<Ctx, L: Layout<Ctx>> Layout<Ctx> for Reverse<L> {
-    fn block_at_with(&self, pos: BlockPos, ctx: &Ctx) -> Option<BlockState> {
+impl<Ctx: Copy, L: Layout<Ctx>> Layout<Ctx> for Reverse<L> {
+    fn block_at_with(&self, pos: BlockPos, ctx: Ctx) -> Option<BlockState> {
         let orig = BlockPos::new(
             self.bias.x + self.factor.x * pos.x,
             self.bias.y + self.factor.y * pos.y,
@@ -461,12 +461,12 @@ impl<Ctx, L: Layout<Ctx>> Layout<Ctx> for Reverse<L> {
         self.layout.block_at_with(orig, ctx)
     }
 
-    fn size_with(&self, ctx: &Ctx) -> BlockSize {
+    fn size_with(&self, ctx: Ctx) -> BlockSize {
         self.layout.size_with(ctx)
     }
 
     /// The inner palette: mirroring moves cells, it draws no new block.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: &Ctx) {
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: Ctx) {
         self.layout.block_palette_with(out, ctx)
     }
 }
@@ -489,8 +489,8 @@ impl<L> WithFloor<L> {
     }
 }
 
-impl<Ctx, L: Layout<Ctx>> Layout<Ctx> for WithFloor<L> {
-    fn block_at_with(&self, pos: BlockPos, ctx: &Ctx) -> Option<BlockState> {
+impl<Ctx: Copy, L: Layout<Ctx>> Layout<Ctx> for WithFloor<L> {
+    fn block_at_with(&self, pos: BlockPos, ctx: Ctx) -> Option<BlockState> {
         let inner = |pos: BlockPos| self.layout.block_at_with(pos, ctx);
         match pos.y {
             0 if self.full => Some(floor_block()),
@@ -501,14 +501,14 @@ impl<Ctx, L: Layout<Ctx>> Layout<Ctx> for WithFloor<L> {
         }
     }
 
-    fn size_with(&self, ctx: &Ctx) -> BlockSize {
+    fn size_with(&self, ctx: Ctx) -> BlockSize {
         let size = self.layout.size_with(ctx);
         BlockSize::new(size.x, size.y + 1, size.z)
     }
 
     /// The inner palette plus the floor block, the only block this wrapper adds
     /// on top of what the inner layout draws.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: &Ctx) {
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: Ctx) {
         self.layout.block_palette_with(out, ctx);
         out.insert(floor_block());
     }
@@ -544,7 +544,7 @@ pub struct Clipped<L> {
 
 impl<L> Clipped<L> {
     /// Clips `layout` by `pos` on each axis.
-    pub fn new<Ctx>(layout: L, pos: BlockPos, ctx: &Ctx) -> Self
+    pub fn new<Ctx: Copy>(layout: L, pos: BlockPos, ctx: Ctx) -> Self
     where
         L: Layout<Ctx>,
     {
@@ -559,17 +559,17 @@ impl<L> Clipped<L> {
     }
 }
 
-impl<Ctx, L: Layout<Ctx>> Layout<Ctx> for Clipped<L> {
-    fn block_at_with(&self, pos: BlockPos, ctx: &Ctx) -> Option<BlockState> {
+impl<Ctx: Copy, L: Layout<Ctx>> Layout<Ctx> for Clipped<L> {
+    fn block_at_with(&self, pos: BlockPos, ctx: Ctx) -> Option<BlockState> {
         self.layout.block_at_with(pos + self.anchor, ctx)
     }
 
-    fn size_with(&self, _ctx: &Ctx) -> BlockSize {
+    fn size_with(&self, _ctx: Ctx) -> BlockSize {
         self.size
     }
 
     /// The inner palette: clipping only drops cells, it draws no new block.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: &Ctx) {
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: Ctx) {
         self.layout.block_palette_with(out, ctx)
     }
 }
@@ -598,18 +598,18 @@ mod tests {
     struct Solid(BlockPos);
 
     impl Layout<()> for Solid {
-        fn block_at_with(&self, pos: BlockPos, ctx: &()) -> Option<BlockState> {
+        fn block_at_with(&self, pos: BlockPos, ctx: ()) -> Option<BlockState> {
             self.contains_with(pos, ctx).then_some(BlockState::AIR)
         }
 
-        fn size_with(&self, _ctx: &()) -> BlockSize {
+        fn size_with(&self, _ctx: ()) -> BlockSize {
             size_of(self.0)
         }
     }
 
     fn build(sizes: &[(i32, i32, i32)], pitch: (i32, i32, i32)) -> EvenlyArranged<Solid> {
         let items = sizes.iter().map(|&(x, y, z)| Solid(BlockPos::new(x, y, z)));
-        EvenlyArranged::new(items, BlockPos::new(pitch.0, pitch.1, pitch.2), &())
+        EvenlyArranged::new(items, BlockPos::new(pitch.0, pitch.1, pitch.2), ())
     }
 
     /// Whether any item covers `pos`, by scanning the whole lattice.
@@ -653,21 +653,21 @@ mod tests {
     struct Named(BlockPos, &'static str);
 
     impl Layout<()> for Named {
-        fn block_at_with(&self, pos: BlockPos, ctx: &()) -> Option<BlockState> {
+        fn block_at_with(&self, pos: BlockPos, ctx: ()) -> Option<BlockState> {
             self.contains_with(pos, ctx).then(|| BlockState {
                 name: self.1.into(),
                 properties: Default::default(),
             })
         }
 
-        fn size_with(&self, _ctx: &()) -> BlockSize {
+        fn size_with(&self, _ctx: ()) -> BlockSize {
             size_of(self.0)
         }
     }
 
     fn arrange(sizes: &[(i32, i32, i32)], gap: i32) -> Arranged<Solid> {
         let items = sizes.iter().map(|&(x, y, z)| Solid(BlockPos::new(x, y, z)));
-        Arranged::new(items, Axis::Easting, gap, &())
+        Arranged::new(items, Axis::Easting, gap, ())
     }
 
     /// A negative gap overlaps adjacent items, the later one winning, on every
@@ -679,7 +679,7 @@ mod tests {
             Named(BlockPos::new(5, 1, 1), "minecraft:stone"),
             Named(BlockPos::new(5, 1, 1), "minecraft:dirt"),
         ];
-        let arranged = Arranged::new(items, Axis::Easting, -2, &());
+        let arranged = Arranged::new(items, Axis::Easting, -2, ());
         let name = |x| {
             arranged
                 .get_block(BlockPos::new(x, 0, 0))
@@ -692,13 +692,13 @@ mod tests {
         assert_eq!(name(8), None);
 
         let vertical = [Solid(BlockPos::new(1, 3, 1)), Solid(BlockPos::new(1, 2, 1))];
-        let arranged = Arranged::new(vertical, Axis::Elevation, -1, &());
+        let arranged = Arranged::new(vertical, Axis::Elevation, -1, ());
         assert_eq!(arranged.size(), BlockSize::new(1, 4, 1));
         assert!(arranged.get_block(BlockPos::new(0, 3, 0)).is_some());
         assert!(arranged.get_block(BlockPos::new(0, 4, 0)).is_none());
 
         let southing = [Solid(BlockPos::new(1, 1, 3)), Solid(BlockPos::new(1, 1, 2))];
-        let arranged = Arranged::new(southing, Axis::Southing, -1, &());
+        let arranged = Arranged::new(southing, Axis::Southing, -1, ());
         assert_eq!(arranged.size(), BlockSize::new(1, 1, 4));
         assert!(arranged.get_block(BlockPos::new(0, 0, 3)).is_some());
         assert!(arranged.get_block(BlockPos::new(0, 0, 4)).is_none());
@@ -755,7 +755,7 @@ mod tests {
             }
         }
 
-        let empty = Arranged::<Solid>::new([], Axis::Easting, -3, &());
+        let empty = Arranged::<Solid>::new([], Axis::Easting, -3, ());
         assert_eq!(empty.size(), BlockSize::new(0, 0, 0));
         assert!(empty.get_block(BlockPos::ORIGIN).is_none());
     }
@@ -778,7 +778,7 @@ mod tests {
             (BlockPos::ORIGIN, Solid(BlockPos::new(3, 1, 1))),
             (BlockPos::new(1, 0, 0), Solid(BlockPos::new(2, 1, 1))),
         ];
-        let arranged = Sequenced::new(items, Wide(2), &());
+        let arranged = Sequenced::new(items, Wide(2), ());
 
         assert_eq!(arranged.size(), BlockSize::new(3, 1, 1));
         for x in 0..3 {
@@ -790,7 +790,7 @@ mod tests {
             (BlockPos::new(-5, 0, 0), Solid(BlockPos::new(5, 1, 1))),
             (BlockPos::new(3, 0, 0), Solid(BlockPos::new(2, 1, 1))),
         ];
-        let arranged = Sequenced::new(shifted, Wide(2), &());
+        let arranged = Sequenced::new(shifted, Wide(2), ());
 
         assert_eq!(arranged.size(), BlockSize::new(10, 1, 1));
         for x in [0, 4, 8, 9] {

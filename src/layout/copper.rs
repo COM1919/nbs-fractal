@@ -34,11 +34,11 @@ impl CopperLayout {
 }
 
 impl Layout<()> for CopperLayout {
-    fn block_at_with(&self, _pos: BlockPos, _ctx: &()) -> Option<BlockState> {
+    fn block_at_with(&self, _pos: BlockPos, _ctx: ()) -> Option<BlockState> {
         todo!()
     }
 
-    fn size_with(&self, _ctx: &()) -> BlockSize {
+    fn size_with(&self, _ctx: ()) -> BlockSize {
         todo!()
     }
 }
@@ -145,8 +145,8 @@ impl Controller {
     }
 }
 
-impl<Ctx> Layout<Ctx> for Controller {
-    fn block_at_with(&self, pos: BlockPos, _ctx: &Ctx) -> Option<BlockState> {
+impl<Ctx: Copy> Layout<Ctx> for Controller {
+    fn block_at_with(&self, pos: BlockPos, _ctx: Ctx) -> Option<BlockState> {
         let shell = || match pos.x {
             1..=17 => Some(cut_copper()), // block
             _ => None,                    // none(air)
@@ -159,7 +159,7 @@ impl<Ctx> Layout<Ctx> for Controller {
         }
     }
 
-    fn size_with(&self, _ctx: &Ctx) -> BlockSize {
+    fn size_with(&self, _ctx: Ctx) -> BlockSize {
         BlockSize::new(19, 3, 3)
     }
 }
@@ -182,7 +182,7 @@ impl ClkHead {
 }
 
 impl Layout<()> for ClkHead {
-    fn block_at_with(&self, pos: BlockPos, _ctx: &()) -> Option<BlockState> {
+    fn block_at_with(&self, pos: BlockPos, _ctx: ()) -> Option<BlockState> {
         match (pos.z, pos.y, pos.x) {
             (0, 0, 1) => Some(chain_block()),
             // A held note lengthens the tap instead of playing.
@@ -190,11 +190,11 @@ impl Layout<()> for ClkHead {
                 let tick = self.start.as_ref().map_or(0, Joint::stem).max(1);
                 Some(repeater(tick.to_string(), Facing::South, false, false))
             }
-            _ => self.start.as_ref()?.block_at_with(pos, &true),
+            _ => self.start.as_ref()?.block_at_with(pos, true),
         }
     }
 
-    fn size_with(&self, _ctx: &()) -> BlockSize {
+    fn size_with(&self, _ctx: ()) -> BlockSize {
         BlockSize::new(3, 2, 2)
     }
 }
@@ -214,15 +214,15 @@ impl BulbHead {
 }
 
 impl Layout<()> for BulbHead {
-    fn block_at_with(&self, pos: BlockPos, _ctx: &()) -> Option<BlockState> {
+    fn block_at_with(&self, pos: BlockPos, _ctx: ()) -> Option<BlockState> {
         match (pos.z, pos.y, pos.x) {
             (0, 0, 1) => Some(chain_block()),
             (0, 1, 1) => Some(comparator(Facing::North, false)),
-            _ => self.start.as_ref()?.block_at_with(pos, &true),
+            _ => self.start.as_ref()?.block_at_with(pos, true),
         }
     }
 
-    fn size_with(&self, _ctx: &()) -> BlockSize {
+    fn size_with(&self, _ctx: ()) -> BlockSize {
         BlockSize::new(3, 2, 2)
     }
 }
@@ -242,7 +242,7 @@ impl SynthHead {
 }
 
 impl Layout<()> for SynthHead {
-    fn block_at_with(&self, pos: BlockPos, _ctx: &()) -> Option<BlockState> {
+    fn block_at_with(&self, pos: BlockPos, _ctx: ()) -> Option<BlockState> {
         use WireConn::{Idle, Side};
 
         let inverter = |y: i32| match (y, pos.x) {
@@ -258,11 +258,11 @@ impl Layout<()> for SynthHead {
             (0, 0, 1 | 5) => Some(chain_block()),
             (0, 1, 1 | 5) => Some(comparator(Facing::North, false)),
             (1, _, 2..=4) => inverter(pos.y),
-            _ => self.halves[(pos.x > 3) as usize].block_at_with(local, &true),
+            _ => self.halves[(pos.x > 3) as usize].block_at_with(local, true),
         }
     }
 
-    fn size_with(&self, _ctx: &()) -> BlockSize {
+    fn size_with(&self, _ctx: ()) -> BlockSize {
         BlockSize::new(7, 2, 2)
     }
 }

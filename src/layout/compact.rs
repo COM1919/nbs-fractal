@@ -37,7 +37,7 @@ impl MultiCompactLayout {
             let line = CompactLayout::new(notes, coarse, wrap_length, gap);
             WithFloor::new(line, full)
         });
-        Self(EvenlyArranged::new(layers, BlockPos::new(0, 4, 0), &()))
+        Self(EvenlyArranged::new(layers, BlockPos::new(0, 4, 0), ()))
     }
 }
 
@@ -133,8 +133,8 @@ impl RawCompact {
         assert!(width >= 3, "a row needs a west stem and a two-wide cap");
         let pitch = BlockPos::new(width - 2, 0, 0);
         let rows = self.rows.into_iter().map(|row| row.into_layout(width));
-        let rows = EvenlyArranged::new(rows, pitch, &());
-        CompactLayout(Clipped::new(rows, BlockPos::new(width - 3, 0, 0), &()))
+        let rows = EvenlyArranged::new(rows, pitch, ());
+        CompactLayout(Clipped::new(rows, BlockPos::new(width - 3, 0, 0), ()))
     }
 }
 
@@ -178,10 +178,10 @@ impl RawRow {
         let size = BlockPos::new(width, 3, 2 * columns as i32);
         let frame = Frame { width, south_bound };
         let pitch = if south_bound { 2 } else { -2 };
-        let rest = EvenlyArranged::new(joints, BlockPos::new(0, 0, pitch), &frame);
+        let rest = EvenlyArranged::new(joints, BlockPos::new(0, 0, pitch), frame);
         let turn_at = BlockPos::new(0, 0, if south_bound { 0 } else { -1 });
         let joints_at = BlockPos::new(-1, 0, if south_bound { 1 } else { -2 });
-        let row = Overlaid::new(turn_at, turn, joints_at, rest, size_of(size), &frame);
+        let row = Overlaid::new(turn_at, turn, joints_at, rest, size_of(size), frame);
         Row(Provided::new(frame, row))
     }
 }
@@ -268,7 +268,7 @@ impl Turn {
     /// The wire a turn rides at `local_x`: its cap climbs onto the wire at the
     /// inside end, while the outside end meets the previous row flat or lifted
     /// as that row's output demands.
-    fn wire(&self, local_x: i32, frame: &Frame) -> BlockState {
+    fn wire(&self, local_x: i32, frame: Frame) -> BlockState {
         use WireConn::*;
         let is_node = matches!(self, Self::Node { .. });
         let inside = if is_node { Up } else { Side };
@@ -288,7 +288,7 @@ impl Turn {
 
     /// The raised wire of a node cap: it meets the turn's own wire on the west
     /// and the row's first joint on the inside.
-    fn node_wire(frame: &Frame) -> BlockState {
+    fn node_wire(frame: Frame) -> BlockState {
         use WireConn::*;
         let (north, south) = match frame.south_bound {
             true => (Idle, Side),
@@ -299,7 +299,7 @@ impl Turn {
 }
 
 impl Layout<Frame> for Turn {
-    fn block_at_with(&self, pos: BlockPos, frame: &Frame) -> Option<BlockState> {
+    fn block_at_with(&self, pos: BlockPos, frame: Frame) -> Option<BlockState> {
         use self::{Facing::*, Turn::*};
         let local_x = frame.width - 1 - pos.x;
         let repeater = |delay: RedStoneTick| repeater(delay.to_string(), East, false, false);
@@ -332,13 +332,13 @@ impl Layout<Frame> for Turn {
         }
     }
 
-    fn size_with(&self, frame: &Frame) -> BlockSize {
+    fn size_with(&self, frame: Frame) -> BlockSize {
         counts(frame.width, 3, 1)
     }
 
     /// The blocks a turn can draw: its stem repeater, the wire it rides on, and
     /// one note and instrument block per stored tone.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, frame: &Frame) {
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, frame: Frame) {
         use Facing::East;
         out.insert(chain_block());
         for local_x in 2..=frame.width - 1 {
@@ -362,21 +362,22 @@ impl Layout<Frame> for Turn {
 }
 
 impl Layout<Frame> for Joint {
-    fn block_at_with(&self, pos: BlockPos, frame: &Frame) -> Option<BlockState> {
-        Layout::block_at_with(self, pos, &frame.south_bound)
+    fn block_at_with(&self, pos: BlockPos, frame: Frame) -> Option<BlockState> {
+        Layout::block_at_with(self, pos, frame.south_bound)
     }
 
-    fn size_with(&self, frame: &Frame) -> BlockSize {
-        Layout::size_with(self, &frame.south_bound)
+    fn size_with(&self, frame: Frame) -> BlockSize {
+        Layout::size_with(self, frame.south_bound)
     }
 
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, frame: &Frame) {
-        Layout::block_palette_with(self, out, &frame.south_bound)
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, frame: Frame) {
+        Layout::block_palette_with(self, out, frame.south_bound)
     }
 }
 
 /// The row-level context every joint and turn in a row is read within: the width
 /// it spans and which way it faces.
+#[derive(Clone, Copy)]
 struct Frame {
     width: i32,
     south_bound: bool,

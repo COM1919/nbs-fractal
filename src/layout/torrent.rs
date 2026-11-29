@@ -100,11 +100,11 @@ impl TorrentLayout {
     {
         let (tracks, slices) = Self::fill(notes, tracks, omit_empty);
         let linkage = Linkage::new();
-        let linkage_size = signed(linkage.size_with(&tracks));
+        let linkage_size = signed(linkage.size_with(&tracks[..]));
         let anchor = BlockPos::new(0, 0, linkage_size.z - 1);
         let slices = slices.into_iter().map(|slots| Template { slots });
-        let slices = EvenlyArranged::new(slices, BlockPos::new(0, 0, 2), &tracks);
-        let slices_size = signed(slices.size_with(&tracks));
+        let slices = EvenlyArranged::new(slices, BlockPos::new(0, 0, 2), &tracks[..]);
+        let slices_size = signed(slices.size_with(&tracks[..]));
         let span = linkage_size.max(slices_size);
         let size = BlockPos::new(span.x, span.y, anchor.z + slices_size.z);
         let inner = Overlaid::new(
@@ -113,7 +113,7 @@ impl TorrentLayout {
             anchor,
             slices,
             size_of(size),
-            &tracks,
+            &tracks[..],
         );
         Self { tracks, inner }
     }
@@ -224,16 +224,16 @@ impl TorrentLayout {
 
 impl Layout<()> for TorrentLayout {
     /// Reads the inner tunnel against the tracks this layout holds.
-    fn block_at_with(&self, pos: BlockPos, _ctx: &()) -> Option<BlockState> {
-        self.inner.block_at_with(pos, &self.tracks)
+    fn block_at_with(&self, pos: BlockPos, _ctx: ()) -> Option<BlockState> {
+        self.inner.block_at_with(pos, &self.tracks[..])
     }
 
-    fn size_with(&self, _ctx: &()) -> BlockSize {
-        self.inner.size_with(&self.tracks)
+    fn size_with(&self, _ctx: ()) -> BlockSize {
+        self.inner.size_with(&self.tracks[..])
     }
 
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _ctx: &()) {
-        self.inner.block_palette_with(out, &self.tracks)
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _ctx: ()) {
+        self.inner.block_palette_with(out, &self.tracks[..])
     }
 }
 
@@ -274,17 +274,17 @@ impl Linkage {
     }
 }
 
-impl<Ctx> Layout<Ctx> for Linkage {
-    fn block_at_with(&self, pos: BlockPos, _ctx: &Ctx) -> Option<BlockState> {
+impl<Ctx: Copy> Layout<Ctx> for Linkage {
+    fn block_at_with(&self, pos: BlockPos, _ctx: Ctx) -> Option<BlockState> {
         self.0.regions[0].state_at(pos).cloned()
     }
 
-    fn size_with(&self, _ctx: &Ctx) -> BlockSize {
+    fn size_with(&self, _ctx: Ctx) -> BlockSize {
         self.0.regions[0].size()
     }
 
     /// The embedded projection's own palette, read straight back out.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _ctx: &Ctx) {
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _ctx: Ctx) {
         out.extend(self.0.regions[0].palette().states().iter().cloned());
     }
 }
@@ -295,8 +295,8 @@ struct Template {
     slots: BTreeMap<(i32, i32, i32), Tone>,
 }
 
-impl Layout<Vec<(i32, i32)>> for Template {
-    fn block_at_with(&self, pos: BlockPos, tracks: &Vec<(i32, i32)>) -> Option<BlockState> {
+impl<'a> Layout<&'a [(i32, i32)]> for Template {
+    fn block_at_with(&self, pos: BlockPos, tracks: &[(i32, i32)]) -> Option<BlockState> {
         // The track holding this position, by binary search: within `±1` in x and
         // `[-2, 0]` in y, and centres four apart, so one x column is the only one.
         let lo = tracks.partition_point(|&(tx, _)| tx < pos.x - 1);
@@ -341,13 +341,13 @@ impl Layout<Vec<(i32, i32)>> for Template {
         }
     }
 
-    fn size_with(&self, _tracks: &Vec<(i32, i32)>) -> BlockSize {
+    fn size_with(&self, _tracks: &[(i32, i32)]) -> BlockSize {
         BlockSize::new(99, 71, 2)
     }
 
     /// The blocks a slice can draw: the fixed circuit row plus one note and one
     /// instrument block per stored voice.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _tracks: &Vec<(i32, i32)>) {
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _tracks: &[(i32, i32)]) {
         use WireConn::*;
         out.extend([
             drive_repeater(),

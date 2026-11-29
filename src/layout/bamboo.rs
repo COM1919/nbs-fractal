@@ -275,7 +275,7 @@ impl Joint {
 }
 
 impl Layout<bool> for Joint {
-    fn block_at_with(&self, pos: BlockPos, &south_bound: &bool) -> Option<BlockState> {
+    fn block_at_with(&self, pos: BlockPos, south_bound: bool) -> Option<BlockState> {
         use {Facing::*, Joint::*};
         let local_z = if south_bound { pos.z } else { 1 - pos.z };
         let facing = || if south_bound { South } else { North };
@@ -322,14 +322,14 @@ impl Layout<bool> for Joint {
         }
     }
 
-    fn size_with(&self, _ctx: &bool) -> BlockSize {
+    fn size_with(&self, _ctx: bool) -> BlockSize {
         BlockSize::new(3, 3, 2)
     }
 
     /// The blocks a joint can draw: its chain stem, the repeater or bare wire its
     /// stem rides, the wire a node's cap climbs onto, and one note and instrument
     /// block per stored tone.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, &south_bound: &bool) {
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, south_bound: bool) {
         use Facing::{North, South};
         let facing = if south_bound { South } else { North };
         let repeater = |delay: RedStoneTick| repeater(delay.to_string(), facing, false, false);

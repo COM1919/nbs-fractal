@@ -8,11 +8,11 @@ use nbs_fractal::{BlockPos, BlockSize, BlockState, forward_layout};
 struct Solid;
 
 impl Layout<()> for Solid {
-    fn block_at_with(&self, pos: BlockPos, _ctx: &()) -> Option<BlockState> {
+    fn block_at_with(&self, pos: BlockPos, _ctx: ()) -> Option<BlockState> {
         (0..2).contains(&pos.x).then_some(BlockState::AIR)
     }
 
-    fn size_with(&self, _ctx: &()) -> BlockSize {
+    fn size_with(&self, _ctx: ()) -> BlockSize {
         BlockSize::new(2, 1, 1)
     }
 }
