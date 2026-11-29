@@ -4,7 +4,7 @@ use super::base::{signed, size_of};
 use super::blocks::{Facing, ToneBlocks, WireConn, chain_block, observer};
 use super::blocks::{redstone_torch, repeater, wire_state};
 use super::compact::{CompactLayout, RawCompact};
-use super::compose::{Arranged, EdgeArranged, WithFloor};
+use super::compose::{Arranged, EdgeArranged, Sequence, Sequenced, WithFloor};
 use super::tap::Tap;
 use super::{Axis, Layout, LayoutExt};
 use crate::{BlockPos, BlockSize, BlockState, RedStoneTick, analysis::BoundedTec};
@@ -35,10 +35,8 @@ impl TappedLayout {
     ///
     /// Each TEC's offsets drive the tapped delay line (control unit); its bounded
     /// kernel drives the playing unit. With `balanced`, the playing lines stretch
-    /// their row intervals so that every line's last row ends on the far edge of
-    /// the longest one; otherwise every line keeps the base interval and only as
-    /// wide as its own rows.
-    ///
+    /// their row intervals so they fit within the longest line's span, flooring
+    /// the interval to whole blocks; otherwise every line keeps the base pitch.
     /// `max_gain` caps one tap's length; a larger gap is carried by several taps
     /// in a row, so no single tap grows past the cap.
     pub fn new<I: IntoIterator<Item = BoundedTec<Tone>>>(
@@ -72,7 +70,7 @@ impl TappedLayout {
             raws.push(raw);
         }
 
-        // rows -> compact layouts, each line spread over the longest one
+        // rows -> compact layouts, balanced across the longest line
         let most = match balanced {
             true => raws.iter().map(RawCompact::rows).max().unwrap_or(0),
             false => 0,
@@ -80,8 +78,8 @@ impl TappedLayout {
         let mut layouts: Vec<_> = raws
             .into_iter()
             .map(|raw| {
-                let span = RawCompact::span(most.max(raw.rows()), gap);
-                WithFloor::new(raw.into_layout(span), full)
+                let width = raw.balanced_width(most, gap);
+                WithFloor::new(raw.into_layout(width), full)
             })
             .collect();
 
@@ -244,4 +242,99 @@ impl Layout<()> for TapLine {
         ]);
         self.delays.block_palette_with(out, ctx);
     }
+}
+
+// Segmented
+//
+// ++++++++++++============++++++++++++============++++++++++++============
+
+/// Lays sub-layouts from the origin to a tail anchor, each at its index's
+/// share of that offset, so bands of unequal width still meet at both ends of
+/// one row. A later band covers an earlier one wherever the two overlap.
+pub struct Segmented<L> {
+    inner: Sequenced<L, Segments>,
+}
+
+impl<L> Segmented<L> {
+    /// Places `items` so that item `i` starts at its rounded share of `tail`,
+    /// the anchor of the last one. A query tries at most `depth` candidates,
+    /// the one nearest to it first.
+    pub fn new<Ctx: Copy, I>(items: I, tail: BlockPos, depth: usize, ctx: Ctx) -> Self
+    where
+        I: IntoIterator<Item = L>,
+        L: Layout<Ctx>,
+        I::IntoIter: ExactSizeIterator,
+    {
+        let items = items.into_iter();
+        let count = items.len();
+        let last = i64::try_from(count.saturating_sub(1).max(1)).unwrap();
+        let half = last / 2;
+
+        let round = |n: i64| (n + half * n.signum()) / last;
+        let shares = items.enumerate().map(|(i, item)| {
+            let i = i64::try_from(i).unwrap();
+            let at = |v: i32| i32::try_from(round(i * i64::from(v))).unwrap();
+            (BlockPos::new(at(tail.x), at(tail.y), at(tail.z)), item)
+        });
+
+        let sequence = Segments::new(count, tail, depth);
+        let inner = Sequenced::new(shares, sequence, ctx);
+        Self { inner }
+    }
+}
+
+impl<Ctx: Copy, L: Layout<Ctx>> Layout<Ctx> for Segmented<L> {
+    fn block_at_with(&self, pos: BlockPos, ctx: Ctx) -> Option<BlockState> {
+        self.inner.block_at_with(pos, ctx)
+    }
+
+    fn size_with(&self, ctx: Ctx) -> BlockSize {
+        self.inner.size_with(ctx)
+    }
+
+    /// The union of every band's palette.
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: Ctx) {
+        self.inner.block_palette_with(out, ctx);
+    }
+}
+
+/// The [`Sequence`] of a [`Segmented`] row, bands by projection onto `tail`.
+struct Segments {
+    /// Bands in the row.
+    count: usize,
+    /// Offset from the first anchor to the last.
+    tail: BlockPos,
+    /// `tail·tail`, at least 1.
+    scale: i64,
+    /// Bands the window covers, nearest included.
+    depth: usize,
+}
+
+impl Segments {
+    /// Addresses `count` bands spread over `tail`, `depth` of them per query.
+    fn new(count: usize, tail: BlockPos, depth: usize) -> Self {
+        Self {
+            count,
+            tail,
+            scale: dot(tail, tail).max(1),
+            depth,
+        }
+    }
+}
+
+impl Sequence for Segments {
+    fn candidates(&self, pos: BlockPos) -> impl IntoIterator<Item = usize> {
+        let count = i128::try_from(self.count).unwrap();
+        let near = count * i128::from(dot(pos, self.tail)) / i128::from(self.scale);
+        let hi = usize::try_from(near.clamp(0, count.saturating_sub(1))).unwrap();
+        let hi = hi + usize::from(self.count > 0);
+        (hi.saturating_sub(self.depth)..hi).rev()
+    }
+}
+
+/// Dot product of `a` and `b`, safe up to about 1.7e9 per axis.
+fn dot(a: BlockPos, b: BlockPos) -> i64 {
+    i64::from(a.x) * i64::from(b.x)
+        + i64::from(a.y) * i64::from(b.y)
+        + i64::from(a.z) * i64::from(b.z)
 }

@@ -2,9 +2,9 @@
 
 use super::Layout;
 use super::bamboo::{Events, Joint, State};
-use super::base::{counts, signed};
+use super::base::{counts, size_of};
 use super::blocks::{Facing, WireConn, chain_block, inst_block, note_block, repeater, wire_state};
-use super::compose::{Clipped, EvenlyArranged, Provided, Sequence, Sequenced, WithFloor};
+use super::compose::{Clipped, EvenlyArranged, Overlaid, Provided, WithFloor};
 use crate::{BlockPos, BlockSize, BlockState, RedStoneTick, forward_layout};
 use rsnbs::note::Tone;
 use std::collections::HashSet;
@@ -49,7 +49,7 @@ forward_layout!(MultiCompactLayout, ());
 
 /// One track's compact line: a variable-length packed structure with no wasted
 /// gaps.
-pub struct CompactLayout(Clipped<Sequenced<Provided<Width, Row>, Segments>>);
+pub struct CompactLayout(Clipped<EvenlyArranged<Row>>);
 
 impl CompactLayout {
     /// Builds one track's compact line at the given inter-track `gap`.
@@ -59,9 +59,7 @@ impl CompactLayout {
         wrap_length: Option<NonZero<usize>>,
         gap: u32,
     ) -> Self {
-        let raw = Self::raw(notes, repeater_coarse, wrap_length);
-        let span = RawCompact::span(raw.rows(), gap);
-        raw.into_layout(span)
+        Self::raw(notes, repeater_coarse, wrap_length).into_layout(4 + gap as i32)
     }
 
     /// Emits every row of one track without fixing the line's width.
@@ -96,127 +94,10 @@ impl CompactLayout {
 
 forward_layout!(CompactLayout, ());
 
-/// The least width a row spans: its turn's cap and the chain run behind it.
-const LEAST_WIDTH: i32 = 3;
+/// One directional row of joints, read within the [`Frame`] it holds.
+struct Row(Provided<Frame, Overlaid<Turn, EvenlyArranged<Joint>>>);
 
-/// One directional row of joints, spanning the width its context declares.
-///
-/// A row carries only what its events decided — its turn, its joints and which
-/// way it faces — while the line that places it fixes how wide it is. The turn
-/// reads that width from its frame and the run of chain behind the cap grows
-/// with it, so widening a row only lengthens that run; the joints hang off the
-/// east end, one column inside the cap.
-struct Row {
-    /// The turn leading the row on from the previous one.
-    turn: Turn,
-    /// The row's joints, one per column after the turn.
-    joints: EvenlyArranged<Joint>,
-    /// Which way the row's joints run.
-    south_bound: bool,
-    /// Row depth in blocks, two per column.
-    depth: i32,
-}
-
-impl Row {
-    /// Wraps one emitted row, leaving its width to the line that places it.
-    fn new(row: RawRow) -> Self {
-        let RawRow {
-            turn,
-            joints,
-            columns,
-            south_bound,
-        } = row;
-        let pitch = if south_bound { 2 } else { -2 };
-        let joints = EvenlyArranged::new(joints, BlockPos::new(0, 0, pitch), south_bound);
-        let depth = 2 * columns as i32;
-        Self {
-            turn,
-            joints,
-            south_bound,
-            depth,
-        }
-    }
-
-    /// Where the turn starts: the row's whole width, capped at its east end.
-    fn turn_at(&self) -> BlockPos {
-        let far = match self.south_bound {
-            true => 0,
-            false => self.depth - 1,
-        };
-        BlockPos::new(0, 0, far)
-    }
-
-    /// Where the joints start in a row `width` wide: their east-anchored block,
-    /// one layer inside the turn.
-    fn joints_at(&self, width: i32) -> BlockPos {
-        let tall = signed(self.joints.size_with(self.south_bound));
-        let far = match self.south_bound {
-            true => 1,
-            false => self.depth - tall.z - 1,
-        };
-        BlockPos::new(width - tall.x, 0, far)
-    }
-}
-
-/// The width a row must span, fixed by the line that places it.
-#[derive(Clone, Copy)]
-struct Width(i32);
-
-impl Layout<Width> for Row {
-    fn block_at_with(&self, pos: BlockPos, Width(width): Width) -> Option<BlockState> {
-        let frame = Frame {
-            width,
-            south_bound: self.south_bound,
-        };
-        let turn = self.turn.get_block_with(pos - self.turn_at(), frame);
-        turn.or_else(|| {
-            self.joints
-                .get_block_with(pos - self.joints_at(width), self.south_bound)
-        })
-    }
-
-    fn size_with(&self, Width(width): Width) -> BlockSize {
-        counts(width, 3, self.depth)
-    }
-
-    /// The turn's palette, read at the width the row must span, and the joints'.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, Width(width): Width) {
-        self.turn.block_palette_with(
-            out,
-            Frame {
-                width,
-                south_bound: self.south_bound,
-            },
-        );
-        self.joints.block_palette_with(out, self.south_bound);
-    }
-}
-
-/// The [`Sequence`] of a line's rows: the row whose anchor is nearest behind a
-/// position, then its predecessor across the two-block overlap.
-struct Segments {
-    /// Rows in the line.
-    count: usize,
-    /// Blocks from one row's anchor to the next.
-    step: i32,
-}
-
-impl Segments {
-    /// Addresses `count` rows stepping `step` blocks along easting.
-    fn new(count: usize, step: i32) -> Self {
-        Self { count, step }
-    }
-}
-
-impl Sequence for Segments {
-    fn candidates(&self, pos: BlockPos) -> impl IntoIterator<Item = usize> {
-        let near = usize::try_from(pos.x.max(0) / self.step).unwrap();
-        let near = near.min(self.count.saturating_sub(1));
-        let low = near.saturating_sub(1);
-        let high = near + usize::from(self.count > 0);
-        (low..high).rev()
-    }
-}
+forward_layout!(Row, ());
 
 // Raw: RawCompact & RawRow
 //
@@ -233,46 +114,27 @@ impl RawCompact {
         self.rows.len()
     }
 
-    /// The box width a line of `most` rows fills at the base interval.
-    pub fn span(most: usize, gap: u32) -> i32 {
-        let interval = 2 + gap as i32;
-        (most.max(1) as i32 - 1) * interval + LEAST_WIDTH
+    /// The width that spreads this line's rows across the span of a line of
+    /// `most` rows, flooring the row interval so the last row never ends past
+    /// the longest line's last row.
+    pub fn balanced_width(&self, most: usize, gap: u32) -> i32 {
+        let pitch = 2 + gap as i32;
+        let rows = self.rows();
+        let intervals = (rows - 1) as i32;
+        let span = (most - 1) as i32 * pitch;
+        match rows > 1 && most > 1 {
+            true => span / intervals + 2,
+            false => 4 + gap as i32,
+        }
     }
 
-    /// Lays the emitted rows out as one line `span` blocks wide.
-    ///
-    /// The first row starts the line and the last one closes on its far edge;
-    /// the rows between step evenly, and the last row absorbs what the step
-    /// leaves over, so a line stretched across a longer track still ends flush.
-    /// A single row is the whole line and spans it alone.
-    pub fn into_layout(self, span: i32) -> CompactLayout {
-        let count = self.rows.len();
-        let travel = (span - LEAST_WIDTH).max(0);
-        let (step, rem) = match count {
-            0 | 1 => (2, 0),
-            count => {
-                let intervals = count as i32 - 1;
-                let step = travel.div_euclid(intervals);
-                assert!(step >= 2, "the span must fit every row");
-                (step, travel.rem_euclid(intervals))
-            }
-        };
-        let width = |index: usize| match count {
-            1 => span,
-            _ if index + 1 == count => step + 2 + rem,
-            _ => step + 2,
-        };
-        let clip = match count {
-            0 | 1 => 0,
-            _ => step - 1,
-        };
-
-        let rows = self.rows.into_iter().enumerate().map(|(index, row)| {
-            let anchor = BlockPos::new(index as i32 * step, 0, 0);
-            (anchor, Provided::new(Width(width(index)), Row::new(row)))
-        });
-        let rows = Sequenced::new(rows, Segments::new(count, step), ());
-        CompactLayout(Clipped::new(rows, BlockPos::new(clip, 0, 0), ()))
+    /// Lays the emitted rows out as one line `width` blocks wide.
+    pub fn into_layout(self, width: i32) -> CompactLayout {
+        assert!(width >= 3, "a row needs a west stem and a two-wide cap");
+        let pitch = BlockPos::new(width - 2, 0, 0);
+        let rows = self.rows.into_iter().map(|row| row.into_layout(width));
+        let rows = EvenlyArranged::new(rows, pitch, ());
+        CompactLayout(Clipped::new(rows, BlockPos::new(width - 3, 0, 0), ()))
     }
 }
 
@@ -304,6 +166,23 @@ impl RawRow {
             columns,
             south_bound,
         })
+    }
+
+    fn into_layout(self, width: i32) -> Row {
+        let Self {
+            turn,
+            joints,
+            columns,
+            south_bound,
+        } = self;
+        let size = BlockPos::new(width, 3, 2 * columns as i32);
+        let frame = Frame { width, south_bound };
+        let pitch = if south_bound { 2 } else { -2 };
+        let rest = EvenlyArranged::new(joints, BlockPos::new(0, 0, pitch), frame);
+        let turn_at = BlockPos::new(0, 0, if south_bound { 0 } else { -1 });
+        let joints_at = BlockPos::new(-1, 0, if south_bound { 1 } else { -2 });
+        let row = Overlaid::new(turn_at, turn, joints_at, rest, size_of(size), frame);
+        Row(Provided::new(frame, row))
     }
 }
 
@@ -482,7 +361,22 @@ impl Layout<Frame> for Turn {
     }
 }
 
-/// The turn's context: the width its row spans and which way that row faces.
+impl Layout<Frame> for Joint {
+    fn block_at_with(&self, pos: BlockPos, frame: Frame) -> Option<BlockState> {
+        Layout::block_at_with(self, pos, frame.south_bound)
+    }
+
+    fn size_with(&self, frame: Frame) -> BlockSize {
+        Layout::size_with(self, frame.south_bound)
+    }
+
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, frame: Frame) {
+        Layout::block_palette_with(self, out, frame.south_bound)
+    }
+}
+
+/// The row-level context every joint and turn in a row is read within: the width
+/// it spans and which way it faces.
 #[derive(Clone, Copy)]
 struct Frame {
     width: i32,
