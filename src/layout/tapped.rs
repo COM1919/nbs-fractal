@@ -3,7 +3,7 @@
 use super::base::{signed, size_of};
 use super::blocks::{Facing, ToneBlocks, WireConn, chain_block, observer};
 use super::blocks::{redstone_torch, repeater, wire_state};
-use super::compact::{CompactLayout, Row};
+use super::compact::Row;
 use super::compose::{
     Arranged, EdgeArranged, EvenlyArranged, Reverse, Sequence, Sequenced, WithFloor,
 };
@@ -25,7 +25,7 @@ pub struct TappedLayout {
     /// The delay line section
     control: EdgeArranged<TapLine>,
     /// The playing section
-    playing: Arranged<WithFloor<CompactLayout>>,
+    playing: Arranged<WithFloor<SpreadLine>>,
     /// The volume of the delay line section
     control_size: BlockPos,
     /// The volume of the playing section
@@ -38,9 +38,9 @@ impl TappedLayout {
     /// Builds the composite layout from bounded TEC data.
     ///
     /// Each TEC's offsets drive the tapped delay line (control unit); its bounded
-    /// kernel drives the playing unit. With `balanced`, the playing lines stretch
-    /// their row intervals so they fit within the longest line's span, flooring
-    /// the interval to whole blocks; otherwise every line keeps the base pitch.
+    /// kernel drives the playing unit. With `balanced`, the playing lines spread
+    /// their rows across the longest line's span, each row a column wider or
+    /// narrower; otherwise every line keeps the base width.
     /// `max_gain` caps one tap's length; a larger gap is carried by several taps
     /// in a row, so no single tap grows past the cap.
     pub fn new<I: IntoIterator<Item = BoundedTec<Tone>>>(
@@ -75,16 +75,16 @@ impl TappedLayout {
             current_layer += 1;
         }
 
-        // rows -> compact layouts, balanced across the longest line
-        let most = match balanced {
-            true => layout_lines.iter().map(Vec::len).max().unwrap_or(0),
-            false => 0,
-        };
-        let mut layout_compacts: Vec<WithFloor<CompactLayout>> = layout_lines
+        // rows -> spread lines, aligned across the longest line
+        let longest = layout_lines.iter().map(Vec::len).max().unwrap_or(0);
+        let mut layout_compacts: Vec<WithFloor<SpreadLine>> = layout_lines
             .into_iter()
             .map(|rows| {
-                let width = CompactLayout::balanced_width(rows.len(), most, gap);
-                WithFloor::new(CompactLayout::from_rows(rows, width), full)
+                let most = match balanced {
+                    true => longest,
+                    false => rows.len(),
+                };
+                WithFloor::new(SpreadLine::new(rows, most, gap), full)
             })
             .collect();
 
@@ -247,5 +247,161 @@ impl Layout<()> for TapLine {
             Self::switch_button(),
         ]);
         self.delays.block_palette_with(out, ctx);
+    }
+}
+
+// SpreadLine
+//
+// ++++++++++++============++++++++++++============++++++++++++============
+
+/// One track's rows spread across the span the longest track covers.
+///
+/// Every row keeps its own width, shared out evenly and rounded, so the first
+/// and last rows stay flush with the longest track instead of drifting by
+/// rounding. A row's width follows from its slot, so none is carried along.
+pub struct SpreadLine {
+    /// The rows on their lattice, placed and addressed by [`Spread`].
+    rows: Sequenced<Slot, Spread>,
+    /// The lattice every row measures itself against.
+    spread: Spread,
+    /// The line's box, the lead of its first row cut away.
+    size: BlockSize,
+}
+
+impl SpreadLine {
+    /// Spreads `rows` over the span `most` rows cover at `gap` blocks each, a
+    /// line of `most` rows keeping the base width `4 + gap`.
+    pub fn new(rows: Vec<Row>, most: usize, gap: u32) -> Self {
+        let empty = rows.is_empty();
+        let span =
+            i32::try_from(most.saturating_sub(1)).unwrap() * (i32::try_from(gap).unwrap() + 2);
+        let spread = Spread {
+            gaps: rows.len().saturating_sub(1),
+            span,
+        };
+        let slots = rows.into_iter().enumerate().map(|(index, row)| {
+            let anchor = BlockPos::new(spread.anchor(index), 0, 0);
+            (anchor, Slot { index, row })
+        });
+        let rows = Sequenced::new(slots, spread, spread);
+        let mut size = rows.size_with(spread);
+        size.x = match empty {
+            true => 0,
+            false => u32::try_from(span + 3).unwrap(),
+        };
+        Self { rows, spread, size }
+    }
+}
+
+impl Layout<()> for SpreadLine {
+    fn block_at_with(&self, pos: BlockPos, _ctx: ()) -> Option<BlockState> {
+        // the first row leads in by a turn the box cuts away
+        let lead = -self.spread.anchor(0);
+        self.rows
+            .block_at_with(pos + BlockPos::new(lead, 0, 0), self.spread)
+    }
+
+    fn size_with(&self, _ctx: ()) -> BlockSize {
+        self.size
+    }
+
+    /// Every row's palette, each read at its own width.
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _ctx: ()) {
+        self.rows.block_palette_with(out, self.spread);
+    }
+}
+
+// Slot
+//
+// ++++++++++++============++++++++++++============++++++++++++============
+
+/// One row of a spread line with the slot it takes, so its width is read from
+/// the lattice rather than carried along.
+struct Slot {
+    /// Which slot of the line the row takes.
+    index: usize,
+    /// The row itself.
+    row: Row,
+}
+
+impl Layout<Spread> for Slot {
+    fn block_at_with(&self, pos: BlockPos, spread: Spread) -> Option<BlockState> {
+        self.row.get_block_with(pos, spread.width(self.index))
+    }
+
+    fn size_with(&self, spread: Spread) -> BlockSize {
+        self.row.size_with(spread.width(self.index))
+    }
+
+    fn block_palette_with(&self, out: &mut HashSet<BlockState>, spread: Spread) {
+        self.row.block_palette_with(out, spread.width(self.index));
+    }
+}
+
+// Spread
+//
+// ++++++++++++============++++++++++++============++++++++++++============
+
+/// The lattice a spread line sits on: `gaps` steps adding up to `span` columns,
+/// each rounded so neighbours stay within a column of each other.
+#[derive(Clone, Copy)]
+struct Spread {
+    /// Steps between neighbouring rows, one fewer than the rows.
+    gaps: usize,
+    /// Columns the steps add up to.
+    span: i32,
+}
+
+impl Spread {
+    /// The far edge of slot `i`: the share of the span rounded to it, halves
+    /// toward zero so the inverse stays exact.
+    fn far(&self, i: usize) -> i32 {
+        let gaps = i64::try_from(self.gaps).unwrap();
+        let step = i64::try_from(i.min(self.gaps)).unwrap();
+        let span = i64::from(self.span);
+        let far = match gaps {
+            0 => 0,
+            _ => (2 * step * span + gaps - 1) / (2 * gaps),
+        };
+        i32::try_from(far).unwrap()
+    }
+
+    /// The width slot `i` is drawn at: its own step plus the two columns it
+    /// shares with the next row.
+    fn width(&self, i: usize) -> u32 {
+        let last = self.gaps;
+        let near = self.far(i.min(last.saturating_sub(1)));
+        let far = self.far((i + 1).min(last));
+        let width = match last {
+            0 => self.span + 3,
+            _ => far - near + 2,
+        };
+        u32::try_from(width).unwrap()
+    }
+
+    /// The anchor of slot `i`: its row's near corner, its lead behind the far
+    /// edge's joints.
+    fn anchor(&self, i: usize) -> i32 {
+        match i {
+            0 => 3 - i32::try_from(self.width(0)).unwrap(),
+            _ => self.far(i - 1) + 1,
+        }
+    }
+}
+
+impl Sequence for Spread {
+    /// The row whose joints have reached `pos`, then the one it took over from.
+    fn candidates(&self, pos: BlockPos) -> impl IntoIterator<Item = usize> {
+        let span = i64::from(self.span);
+        let gaps = i64::try_from(self.gaps).unwrap();
+        let reached = match span * gaps {
+            0 => 0,
+            _ => ((2 * i64::from(pos.x) - 1) * gaps).div_euclid(2 * span),
+        };
+        let ahead = usize::try_from((reached + 1).clamp(0, gaps)).unwrap();
+        let behind = (reached >= 0).then(|| usize::try_from(reached.min(gaps)).unwrap());
+        [Some(ahead), behind.filter(|behind| *behind != ahead)]
+            .into_iter()
+            .flatten()
     }
 }
