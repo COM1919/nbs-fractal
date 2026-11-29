@@ -51,35 +51,36 @@ impl TappedLayout {
         full: bool,
         balanced: bool,
     ) -> Self {
-        let tecs: Vec<BoundedTec<Tone>> = tecs.into_iter().collect();
-        let count = tecs.len();
-        let mut tap_lines = Vec::new();
-        let mut lines: Vec<Vec<Row>> = Vec::new();
+        let mut tecs = tecs.into_iter().peekable();
+        let mut layout_taps: Vec<TapLine> = Default::default();
+        let mut layout_lines: Vec<Vec<Row>> = Default::default();
+        let mut current_layer = 0u32;
 
-        // kernel -> compact rows
-        for (lyr, tec) in tecs.into_iter().enumerate() {
+        // kernel -> [(tap lines, compact rows)]
+        while let Some(tec) = tecs.next() {
             let tec = tec.into_inner();
             let repeater_coarse = tec.min_gap().and_then(|gap| NonZero::new(gap / 2));
             let notes = tec
                 .kernel
                 .into_notes()
                 .into_iter()
-                .map(|(tick, tones)| (tick + 2 * lyr as u32, tones))
+                .map(|(tick, tones)| (tick + current_layer * 2, tones))
                 .flat_map(|(tick, tones)| tones.into_iter().map(move |tone| (tick, tone)));
             let rows: Vec<Row> = Row::new(notes, repeater_coarse, wrap_length).collect();
 
             // the bottom line carries the switch
-            let switch = lyr + 1 == count;
-            tap_lines.push(TapLine::new(tec.scatter, repeater_coarse, switch, max_gain));
-            lines.push(rows);
+            let switch = tecs.peek().is_none();
+            layout_taps.push(TapLine::new(tec.scatter, repeater_coarse, switch, max_gain));
+            layout_lines.push(rows);
+            current_layer += 1;
         }
 
         // rows -> compact layouts, balanced across the longest line
         let most = match balanced {
-            true => lines.iter().map(Vec::len).max().unwrap_or(0),
+            true => layout_lines.iter().map(Vec::len).max().unwrap_or(0),
             false => 0,
         };
-        let mut layouts: Vec<_> = lines
+        let mut layout_compacts: Vec<WithFloor<CompactLayout>> = layout_lines
             .into_iter()
             .map(|rows| {
                 let width = CompactLayout::balanced_width(rows.len(), most, gap);
@@ -88,12 +89,12 @@ impl TappedLayout {
             .collect();
 
         // signal propagates upward, so lower layers need more delay
-        tap_lines.reverse();
-        layouts.reverse();
+        layout_taps.reverse();
+        layout_compacts.reverse();
 
         // arrange both sides
-        let control = EdgeArranged::new(tap_lines, Axis::Elevation, 0, Axis::Easting.unit(), ());
-        let playing = Arranged::new(layouts, Axis::Elevation, 0, ());
+        let control = EdgeArranged::new(layout_taps, Axis::Elevation, 0, Axis::Easting.unit(), ());
+        let playing = Arranged::new(layout_compacts, Axis::Elevation, 0, ());
 
         // composite bounding box
         let control_size = signed(control.size());
