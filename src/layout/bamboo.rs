@@ -12,6 +12,7 @@ use crate::{BlockPos, BlockSize, BlockState, RedStoneTick};
 use rsnbs::note::Tone;
 use std::collections::HashSet;
 use std::iter::{self, Peekable};
+use std::num::NonZero;
 
 // Events
 // ++++++++++++============++++++++++++============++++++++++++============
@@ -171,9 +172,10 @@ impl Joint {
     pub fn next<I: Iterator<Item = (RedStoneTick, T)>, T: Into<Tone>>(
         events: &mut Events<I>,
         state: &mut State,
-        coarse: RedStoneTick,
+        repeater_coarse: Option<NonZero<RedStoneTick>>,
         closing: bool,
     ) -> Option<Self> {
+        let coarse = repeater_coarse.map_or(RedStoneTick::MAX, NonZero::get);
         debug_assert!(!(coarse == 1 && state.chained));
 
         let (wait, count) = events.pending()?;

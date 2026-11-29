@@ -3,8 +3,10 @@
 use super::base::{signed, size_of};
 use super::blocks::{Facing, ToneBlocks, WireConn, chain_block, observer};
 use super::blocks::{redstone_torch, repeater, wire_state};
-use super::compact::{CompactLayout, RawCompact};
-use super::compose::{Arranged, EdgeArranged, Sequence, Sequenced, WithFloor};
+use super::compact::{CompactLayout, Row};
+use super::compose::{
+    Arranged, EdgeArranged, EvenlyArranged, Reverse, Sequence, Sequenced, WithFloor,
+};
 use super::tap::Tap;
 use super::{Axis, Layout, LayoutExt};
 use crate::{BlockPos, BlockSize, BlockState, RedStoneTick, analysis::BoundedTec};
@@ -20,13 +22,15 @@ use std::num::NonZero;
 /// a tapped delay line controls the repetition pattern, using the Compact layout
 /// as its playing unit.
 pub struct TappedLayout {
+    /// The delay line section
     control: EdgeArranged<TapLine>,
+    /// The playing section
     playing: Arranged<WithFloor<CompactLayout>>,
-    /// The control box's signed extent: its width splits a position between the
-    /// two units, and it bounds the control side.
+    /// The volume of the delay line section
     control_size: BlockPos,
-    /// The playing box's signed extent, bounding the playing side.
+    /// The volume of the playing section
     playing_size: BlockPos,
+    /// The overall volume
     size: BlockSize,
 }
 
@@ -50,9 +54,9 @@ impl TappedLayout {
         let tecs: Vec<BoundedTec<Tone>> = tecs.into_iter().collect();
         let count = tecs.len();
         let mut tap_lines = Vec::new();
-        let mut raws = Vec::new();
+        let mut lines: Vec<Vec<Row>> = Vec::new();
 
-        // kernel -> raw compact rows
+        // kernel -> compact rows
         for (lyr, tec) in tecs.into_iter().enumerate() {
             let tec = tec.into_inner();
             let repeater_coarse = tec.min_gap().and_then(|gap| NonZero::new(gap / 2));
@@ -62,24 +66,24 @@ impl TappedLayout {
                 .into_iter()
                 .map(|(tick, tones)| (tick + 2 * lyr as u32, tones))
                 .flat_map(|(tick, tones)| tones.into_iter().map(move |tone| (tick, tone)));
-            let raw = CompactLayout::raw(notes, repeater_coarse, wrap_length);
+            let rows: Vec<Row> = Row::new(notes, repeater_coarse, wrap_length).collect();
 
             // the bottom line carries the switch
             let switch = lyr + 1 == count;
             tap_lines.push(TapLine::new(tec.scatter, repeater_coarse, switch, max_gain));
-            raws.push(raw);
+            lines.push(rows);
         }
 
         // rows -> compact layouts, balanced across the longest line
         let most = match balanced {
-            true => raws.iter().map(RawCompact::rows).max().unwrap_or(0),
+            true => lines.iter().map(Vec::len).max().unwrap_or(0),
             false => 0,
         };
-        let mut layouts: Vec<_> = raws
+        let mut layouts: Vec<_> = lines
             .into_iter()
-            .map(|raw| {
-                let width = raw.balanced_width(most, gap);
-                WithFloor::new(raw.into_layout(width), full)
+            .map(|rows| {
+                let width = CompactLayout::balanced_width(rows.len(), most, gap);
+                WithFloor::new(CompactLayout::from_rows(rows, width), full)
             })
             .collect();
 
@@ -143,7 +147,7 @@ impl Layout<()> for TappedLayout {
 
 /// A single TEC's tapped delay line.
 pub struct TapLine {
-    delays: EdgeArranged<Tap>,
+    delays: Reverse<EvenlyArranged<Reverse<Tap>>>,
     anchor: BlockPos,
     switch: bool,
     size: BlockSize,
@@ -157,26 +161,27 @@ impl TapLine {
         switch: bool,
         max_gain: Option<u32>,
     ) -> Self {
-        let mut taps = Vec::new();
-        let mut prev = 0;
-        for tick in ticks {
-            let gap = NonZero::new(tick.get() - prev).expect("a gap is positive");
-            prev = tick.get();
-            taps.extend(Tap::row(gap, repeater_coarse, max_gain));
-        }
-
-        let delays = EdgeArranged::new(taps, Axis::Southing, 0, Axis::Easting.unit(), ());
-        let inner = signed(delays.size());
+        // ticks -> taps
+        let taps = ticks.into_iter().scan(0, |prev, tick| {
+            let gap = NonZero::new(tick.get() - *prev).expect("a gap is positive");
+            *prev = tick.get();
+            Some(Tap::row(gap, repeater_coarse, max_gain))
+        });
+        let taps = taps.flatten();
+        // taps -> layouts
+        let taps = taps.map(|tap| Reverse::new(tap, Axis::Easting.unit(), ()));
+        let delays = EvenlyArranged::new(taps, BlockPos::new(0, 0, 2), ());
+        let delays = Reverse::new(delays, Axis::Easting.unit(), ());
+        // layout
+        let inner = delays.size();
         let width = inner.x.max(if switch { 5 } else { 2 });
-
-        // an empty line still keeps the port's height
-        let size = BlockPos::new(width, inner.y.max(4), inner.z + 1);
-        let anchor = BlockPos::new(width - inner.x, 0, 1);
+        let size = BlockSize::new(width, 4, inner.z + 1);
+        let anchor = BlockPos::new(i32::try_from(width - inner.x).unwrap(), 0, 1);
 
         Self {
             anchor,
             switch,
-            size: size_of(size),
+            size,
             delays,
         }
     }
@@ -242,99 +247,4 @@ impl Layout<()> for TapLine {
         ]);
         self.delays.block_palette_with(out, ctx);
     }
-}
-
-// Segmented
-//
-// ++++++++++++============++++++++++++============++++++++++++============
-
-/// Lays sub-layouts from the origin to a tail anchor, each at its index's
-/// share of that offset, so bands of unequal width still meet at both ends of
-/// one row. A later band covers an earlier one wherever the two overlap.
-pub struct Segmented<L> {
-    inner: Sequenced<L, Segments>,
-}
-
-impl<L> Segmented<L> {
-    /// Places `items` so that item `i` starts at its rounded share of `tail`,
-    /// the anchor of the last one. A query tries at most `depth` candidates,
-    /// the one nearest to it first.
-    pub fn new<Ctx: Copy, I>(items: I, tail: BlockPos, depth: usize, ctx: Ctx) -> Self
-    where
-        I: IntoIterator<Item = L>,
-        L: Layout<Ctx>,
-        I::IntoIter: ExactSizeIterator,
-    {
-        let items = items.into_iter();
-        let count = items.len();
-        let last = i64::try_from(count.saturating_sub(1).max(1)).unwrap();
-        let half = last / 2;
-
-        let round = |n: i64| (n + half * n.signum()) / last;
-        let shares = items.enumerate().map(|(i, item)| {
-            let i = i64::try_from(i).unwrap();
-            let at = |v: i32| i32::try_from(round(i * i64::from(v))).unwrap();
-            (BlockPos::new(at(tail.x), at(tail.y), at(tail.z)), item)
-        });
-
-        let sequence = Segments::new(count, tail, depth);
-        let inner = Sequenced::new(shares, sequence, ctx);
-        Self { inner }
-    }
-}
-
-impl<Ctx: Copy, L: Layout<Ctx>> Layout<Ctx> for Segmented<L> {
-    fn block_at_with(&self, pos: BlockPos, ctx: Ctx) -> Option<BlockState> {
-        self.inner.block_at_with(pos, ctx)
-    }
-
-    fn size_with(&self, ctx: Ctx) -> BlockSize {
-        self.inner.size_with(ctx)
-    }
-
-    /// The union of every band's palette.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: Ctx) {
-        self.inner.block_palette_with(out, ctx);
-    }
-}
-
-/// The [`Sequence`] of a [`Segmented`] row, bands by projection onto `tail`.
-struct Segments {
-    /// Bands in the row.
-    count: usize,
-    /// Offset from the first anchor to the last.
-    tail: BlockPos,
-    /// `tail·tail`, at least 1.
-    scale: i64,
-    /// Bands the window covers, nearest included.
-    depth: usize,
-}
-
-impl Segments {
-    /// Addresses `count` bands spread over `tail`, `depth` of them per query.
-    fn new(count: usize, tail: BlockPos, depth: usize) -> Self {
-        Self {
-            count,
-            tail,
-            scale: dot(tail, tail).max(1),
-            depth,
-        }
-    }
-}
-
-impl Sequence for Segments {
-    fn candidates(&self, pos: BlockPos) -> impl IntoIterator<Item = usize> {
-        let count = i128::try_from(self.count).unwrap();
-        let near = count * i128::from(dot(pos, self.tail)) / i128::from(self.scale);
-        let hi = usize::try_from(near.clamp(0, count.saturating_sub(1))).unwrap();
-        let hi = hi + usize::from(self.count > 0);
-        (hi.saturating_sub(self.depth)..hi).rev()
-    }
-}
-
-/// Dot product of `a` and `b`, safe up to about 1.7e9 per axis.
-fn dot(a: BlockPos, b: BlockPos) -> i64 {
-    i64::from(a.x) * i64::from(b.x)
-        + i64::from(a.y) * i64::from(b.y)
-        + i64::from(a.z) * i64::from(b.z)
 }

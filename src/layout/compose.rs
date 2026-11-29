@@ -356,6 +356,13 @@ impl<Ctx: Copy, L: Layout<Ctx>> Layout<Ctx> for EvenlyArranged<L> {
     }
 }
 
+/// Borrows the items in lattice order.
+impl<L> AsRef<[L]> for EvenlyArranged<L> {
+    fn as_ref(&self) -> &[L] {
+        self.items.as_ref()
+    }
+}
+
 // Overlaid
 //
 // ++++++++++++============++++++++++++============++++++++++++============
