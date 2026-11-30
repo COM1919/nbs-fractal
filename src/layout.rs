@@ -25,26 +25,23 @@ mod base {
     //
     // ++++++++++++============++++++++++++============++++++++++++============
 
-    /// A queryable projection layout, generic over the context its parent declares.
+    /// A structural layout framework with a declaration/query architecture.
     ///
-    /// `Ctx` is the shared knowledge a subtree is read within: a parent picks the
-    /// type and hands out one value, which every query receives by copy, so a leaf
-    /// can read what only its ancestors know without holding its own copy. A parent
-    /// that means to lend rather than duplicate picks a reference type, whose copies
-    /// are borrows. A layout whose context is erased implements `Layout<()>`, the
-    /// context of the writer and of every finished layout.
+    /// # Layout tree
     ///
-    /// Every query is named `*_with` and takes `Ctx` by value. A layout whose
-    /// context is `()` gets the plain queries and the projection materialization of
-    /// [`LayoutExt`] for free, so a finished layout reads as `layout.size()`.
+    /// The nodes of a layout tree fall roughly into two kinds. Composition
+    /// layouts only place their children; template structures draw blocks and
+    /// depend on no layout.
+    ///
+    /// Context is the shared knowledge of a subtree while it is queried. Best
+    /// practice for a composition layout is to pass its context through to its
+    /// children, so the type argument the caller picks is what selects a
+    /// template's variant.
     pub trait Layout<Ctx: Copy = ()> {
         /// Block at the given world position, read within `ctx`, assumed in bounds.
         fn block_at_with(&self, pos: BlockPos, ctx: Ctx) -> Option<BlockState>;
 
         /// Extent of the bounding box, read within `ctx`.
-        ///
-        /// A cell count, never a coordinate: no axis can be negative, and the
-        /// origin is the near corner.
         fn size_with(&self, ctx: Ctx) -> BlockSize;
 
         /// Block at the given world position; `None` when it misses the bounding box.
