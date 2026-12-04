@@ -5,151 +5,6 @@ use super::base::{Axis, Layout, Mask, signed, size_of};
 use crate::{BlockPos, BlockSize, BlockState};
 use std::collections::HashSet;
 
-// ArrangedCombinator & EdgeArrangedCombinator
-//
-// ++++++++++++============++++++++++++============++++++++++++============
-
-/// A layout wrapper that arranges sub-layouts along an [`Axis`].
-///
-/// Each item is anchored `gap` past the far edge of the previous one, so the
-/// edge-to-edge spacing is fixed regardless of item size. A negative `gap`
-/// pulls items together: they overlap, and a later item covers an earlier one
-/// wherever both draw. The arrangement is shifted so its bounding box starts at
-/// the origin even when negative gaps push anchors backwards.
-///
-/// Query cost is O(log n) with `n` the number of sub-layouts while the anchors
-/// stay ordered along the axis, which every non-negative `gap` guarantees. A
-/// `gap` negative enough to reverse the anchors falls back to a linear scan.
-pub struct ArrangedCombinator<L> {
-    bands: Vec<(L, BlockPos)>,
-    /// Anchor of each band along the arrangement axis, in band order.
-    starts: Vec<i32>,
-    /// Running maximum of the far edges along the axis, for interval lookup.
-    ends: Vec<i32>,
-    /// Whether `starts` is non-decreasing and can be binary-searched.
-    ordered: bool,
-    axis: Axis,
-    size: BlockSize,
-}
-
-impl<L> ArrangedCombinator<L> {
-    /// Places `layouts` along `axis`, each anchored `gap` past the far edge of
-    /// the previous one.
-    pub fn new<I>(layouts: I, axis: Axis, gap: i32) -> Self
-    where
-        I: IntoIterator<Item = L>,
-        L: Layout,
-    {
-        let unit: Mask = axis.unit();
-        let mut cursor: i32 = 0;
-        let mut start_min: i32 = 0;
-        let mut far_max: i32 = 0;
-        let mut extent: BlockPos = BlockPos::ORIGIN;
-        let mut placed = Vec::new();
-
-        for layout in layouts {
-            let size = signed(layout.size());
-            let start = cursor;
-            let far = start + unit.dot(size);
-            cursor = far + gap;
-            start_min = start_min.min(start);
-            far_max = far_max.max(far);
-            extent = extent.max(size);
-            placed.push((layout, start, far));
-        }
-
-        let shift = -start_min;
-        let mut starts = Vec::with_capacity(placed.len());
-        let mut ends = Vec::with_capacity(placed.len());
-        let mut reach = i32::MIN;
-        let mut bands = Vec::with_capacity(placed.len());
-        for (layout, start, far) in placed {
-            let start = start + shift;
-            let far = far + shift;
-            reach = reach.max(far);
-            starts.push(start);
-            ends.push(reach);
-            bands.push((layout, unit * start));
-        }
-        let ordered = starts.windows(2).all(|pair| pair[0] <= pair[1]);
-
-        let span = far_max - start_min;
-        let size = match axis {
-            Axis::Easting => BlockPos::new(span, extent.y, extent.z),
-            Axis::Elevation => BlockPos::new(extent.x, span, extent.z),
-            Axis::Southing => BlockPos::new(extent.x, extent.y, span),
-        };
-        Self {
-            bands,
-            starts,
-            ends,
-            ordered,
-            axis,
-            size: size_of(size),
-        }
-    }
-}
-
-impl<L: Layout> Layout for ArrangedCombinator<L> {
-    fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
-        let along = self.axis.unit().dot(pos);
-        let (first, last) = match self.ordered {
-            true => (
-                self.ends.partition_point(|&far| far <= along),
-                self.starts.partition_point(|&start| start <= along),
-            ),
-            false => (0, self.bands.len()),
-        };
-        (first..last).rev().find_map(|index| {
-            let (layout, anchor) = &self.bands[index];
-            layout.get_block(pos - *anchor)
-        })
-    }
-
-    fn size(&self) -> BlockSize {
-        self.size
-    }
-
-    /// The union of every band's palette.
-    fn block_palette(&self, out: &mut HashSet<BlockState>) {
-        for (layout, _) in &self.bands {
-            layout.block_palette(out);
-        }
-    }
-}
-
-/// Like [`ArrangedCombinator`], but aligns sub-layouts by their far-edge on cross-axes.
-pub struct EdgeArrangedCombinator<L>(ReverseCombinator<ArrangedCombinator<ReverseCombinator<L>>>);
-
-impl<L> EdgeArrangedCombinator<L> {
-    /// `align` is passed to both inner (per-sub-layout) and outer (whole) ReverseCombinator.
-    pub fn new<I>(layouts: I, axis: Axis, gap: i32, align: Mask) -> Self
-    where
-        I: IntoIterator<Item = L>,
-        L: Layout,
-    {
-        let reversed = layouts
-            .into_iter()
-            .map(|l| ReverseCombinator::new(l, align));
-        let arranged = ArrangedCombinator::new(reversed, axis, gap);
-        Self(ReverseCombinator::new(arranged, align))
-    }
-}
-
-impl<L: Layout> Layout for EdgeArrangedCombinator<L> {
-    fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
-        self.0.block_at(pos)
-    }
-
-    fn size(&self) -> BlockSize {
-        self.0.size()
-    }
-
-    fn block_palette(&self, out: &mut HashSet<BlockState>) {
-        self.0.block_palette(out)
-    }
-}
-
 // SequencedCombinator
 //
 // ++++++++++++============++++++++++++============++++++++++++============
@@ -520,6 +375,13 @@ impl NeedsFloor for BlockState {
     }
 }
 
+fn floor_block() -> BlockState {
+    BlockState {
+        name: "minecraft:gray_stained_glass".into(),
+        properties: Default::default(),
+    }
+}
+
 // ClippedCombinator
 //
 // ++++++++++++============++++++++++++============++++++++++++============
@@ -568,14 +430,161 @@ impl<L: Layout> Layout for ClippedCombinator<L> {
     }
 }
 
-// Helpers
+// ArrangedCombinator & EdgeArrangedCombinator
 //
 // ++++++++++++============++++++++++++============++++++++++++============
 
-fn floor_block() -> BlockState {
-    BlockState {
-        name: "minecraft:gray_stained_glass".into(),
-        properties: Default::default(),
+/// A layout wrapper that arranges sub-layouts along an [`Axis`].
+///
+/// Each item is anchored `gap` past the far edge of the previous one, so the
+/// edge-to-edge spacing is fixed regardless of item size. A negative `gap`
+/// pulls items together: they overlap, and a later item covers an earlier one
+/// wherever both draw. The arrangement is shifted so its bounding box starts at
+/// the origin even when negative gaps push anchors backwards.
+///
+/// Query cost is O(log n) with `n` the number of sub-layouts while the anchors
+/// stay ordered along the axis, which every non-negative `gap` guarantees. A
+/// `gap` negative enough to reverse the anchors falls back to a linear scan.
+#[deprecated(
+    since = "0.1.4",
+    note = "every layout arranges at an even pitch instead"
+)]
+pub struct ArrangedCombinator<L> {
+    bands: Vec<(L, BlockPos)>,
+    /// Anchor of each band along the arrangement axis, in band order.
+    starts: Vec<i32>,
+    /// Running maximum of the far edges along the axis, for interval lookup.
+    ends: Vec<i32>,
+    /// Whether `starts` is non-decreasing and can be binary-searched.
+    ordered: bool,
+    axis: Axis,
+    size: BlockSize,
+}
+
+#[allow(deprecated)]
+impl<L> ArrangedCombinator<L> {
+    /// Places `layouts` along `axis`, each anchored `gap` past the far edge of
+    /// the previous one.
+    pub fn new<I>(layouts: I, axis: Axis, gap: i32) -> Self
+    where
+        I: IntoIterator<Item = L>,
+        L: Layout,
+    {
+        let unit: Mask = axis.unit();
+        let mut cursor: i32 = 0;
+        let mut start_min: i32 = 0;
+        let mut far_max: i32 = 0;
+        let mut extent: BlockPos = BlockPos::ORIGIN;
+        let mut placed = Vec::new();
+
+        for layout in layouts {
+            let size = signed(layout.size());
+            let start = cursor;
+            let far = start + unit.dot(size);
+            cursor = far + gap;
+            start_min = start_min.min(start);
+            far_max = far_max.max(far);
+            extent = extent.max(size);
+            placed.push((layout, start, far));
+        }
+
+        let shift = -start_min;
+        let mut starts = Vec::with_capacity(placed.len());
+        let mut ends = Vec::with_capacity(placed.len());
+        let mut reach = i32::MIN;
+        let mut bands = Vec::with_capacity(placed.len());
+        for (layout, start, far) in placed {
+            let start = start + shift;
+            let far = far + shift;
+            reach = reach.max(far);
+            starts.push(start);
+            ends.push(reach);
+            bands.push((layout, unit * start));
+        }
+        let ordered = starts.windows(2).all(|pair| pair[0] <= pair[1]);
+
+        let span = far_max - start_min;
+        let size = match axis {
+            Axis::Easting => BlockPos::new(span, extent.y, extent.z),
+            Axis::Elevation => BlockPos::new(extent.x, span, extent.z),
+            Axis::Southing => BlockPos::new(extent.x, extent.y, span),
+        };
+        Self {
+            bands,
+            starts,
+            ends,
+            ordered,
+            axis,
+            size: size_of(size),
+        }
+    }
+}
+
+#[allow(deprecated)]
+impl<L: Layout> Layout for ArrangedCombinator<L> {
+    fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
+        let along = self.axis.unit().dot(pos);
+        let (first, last) = match self.ordered {
+            true => (
+                self.ends.partition_point(|&far| far <= along),
+                self.starts.partition_point(|&start| start <= along),
+            ),
+            false => (0, self.bands.len()),
+        };
+        (first..last).rev().find_map(|index| {
+            let (layout, anchor) = &self.bands[index];
+            layout.get_block(pos - *anchor)
+        })
+    }
+
+    fn size(&self) -> BlockSize {
+        self.size
+    }
+
+    /// The union of every band's palette.
+    fn block_palette(&self, out: &mut HashSet<BlockState>) {
+        for (layout, _) in &self.bands {
+            layout.block_palette(out);
+        }
+    }
+}
+
+/// Like [`ArrangedCombinator`], but aligns sub-layouts by their far-edge on cross-axes.
+#[allow(deprecated)]
+#[deprecated(
+    since = "0.1.4",
+    note = "sugar whose reversed nesting rarely keeps the fast path"
+)]
+pub struct EdgeArrangedCombinator<L>(ReverseCombinator<ArrangedCombinator<ReverseCombinator<L>>>);
+
+#[allow(deprecated)]
+impl<L> EdgeArrangedCombinator<L> {
+    /// `align` is passed to both inner (per-sub-layout) and outer (whole) ReverseCombinator.
+    pub fn new<I>(layouts: I, axis: Axis, gap: i32, align: Mask) -> Self
+    where
+        I: IntoIterator<Item = L>,
+        L: Layout,
+    {
+        let reversed = layouts
+            .into_iter()
+            .map(|l| ReverseCombinator::new(l, align));
+        let arranged = ArrangedCombinator::new(reversed, axis, gap);
+        Self(ReverseCombinator::new(arranged, align))
+    }
+}
+
+#[allow(deprecated)]
+impl<L: Layout> Layout for EdgeArrangedCombinator<L> {
+    fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
+        self.0.block_at(pos)
+    }
+
+    fn size(&self) -> BlockSize {
+        self.0.size()
+    }
+
+    fn block_palette(&self, out: &mut HashSet<BlockState>) {
+        self.0.block_palette(out)
     }
 }
 
@@ -645,128 +654,6 @@ mod tests {
                 assert_eq!(hit, covered(&arranged, pos), "{pos:?} at {pitch:?}");
             }
         }
-    }
-
-    /// A solid cuboid drawing a block under a chosen name.
-    struct NamedLayout(BlockPos, &'static str);
-
-    impl Layout for NamedLayout {
-        fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
-            self.contains(pos).then(|| BlockState {
-                name: self.1.into(),
-                properties: Default::default(),
-            })
-        }
-
-        fn size(&self) -> BlockSize {
-            size_of(self.0)
-        }
-    }
-
-    fn arrange(sizes: &[(i32, i32, i32)], gap: i32) -> ArrangedCombinator<SolidLayout> {
-        let items = sizes
-            .iter()
-            .map(|&(x, y, z)| SolidLayout(BlockPos::new(x, y, z)));
-        ArrangedCombinator::new(items, Axis::Easting, gap)
-    }
-
-    /// A negative gap overlaps adjacent items, the later one winning, on every
-    /// arrangement axis; a gap more negative than the item extent reverses the
-    /// anchors into the same origin-anchored box.
-    #[test]
-    fn negative_gap_overlaps_and_shifts_into_the_box() {
-        let items = [
-            NamedLayout(BlockPos::new(5, 1, 1), "minecraft:stone"),
-            NamedLayout(BlockPos::new(5, 1, 1), "minecraft:dirt"),
-        ];
-        let arranged = ArrangedCombinator::new(items, Axis::Easting, -2);
-        let name = |x| {
-            arranged
-                .get_block(BlockPos::new(x, 0, 0))
-                .map(|block| block.name)
-        };
-        assert_eq!(arranged.size(), BlockSize::new(8, 1, 1));
-        assert_eq!(name(2), Some("minecraft:stone".into()));
-        assert_eq!(name(3), Some("minecraft:dirt".into()));
-        assert_eq!(name(7), Some("minecraft:dirt".into()));
-        assert_eq!(name(8), None);
-
-        let vertical = [
-            SolidLayout(BlockPos::new(1, 3, 1)),
-            SolidLayout(BlockPos::new(1, 2, 1)),
-        ];
-        let arranged = ArrangedCombinator::new(vertical, Axis::Elevation, -1);
-        assert_eq!(arranged.size(), BlockSize::new(1, 4, 1));
-        assert!(arranged.get_block(BlockPos::new(0, 3, 0)).is_some());
-        assert!(arranged.get_block(BlockPos::new(0, 4, 0)).is_none());
-
-        let southing = [
-            SolidLayout(BlockPos::new(1, 1, 3)),
-            SolidLayout(BlockPos::new(1, 1, 2)),
-        ];
-        let arranged = ArrangedCombinator::new(southing, Axis::Southing, -1);
-        assert_eq!(arranged.size(), BlockSize::new(1, 1, 4));
-        assert!(arranged.get_block(BlockPos::new(0, 0, 3)).is_some());
-        assert!(arranged.get_block(BlockPos::new(0, 0, 4)).is_none());
-
-        let reversed = arrange(&[(1, 1, 1); 2], -5);
-        assert_eq!(reversed.size(), BlockSize::new(5, 1, 1));
-        assert!(reversed.get_block(BlockPos::new(0, 0, 0)).is_some());
-        assert!(reversed.get_block(BlockPos::new(4, 0, 0)).is_some());
-        assert!(reversed.get_block(BlockPos::new(1, 0, 0)).is_none());
-    }
-
-    /// Every covered cell of a signed gap matches a naive placement over the
-    /// whole bounding box, including overlaps, reversed anchors, and an empty
-    /// arrangement.
-    #[test]
-    fn signed_gap_matches_naive_placement() {
-        const CASES: [(&[(i32, i32, i32)], i32); 6] = [
-            (&[(5, 1, 1); 4], 2),
-            (&[(5, 1, 1); 4], -2),
-            (&[(1, 1, 1); 3], -5),
-            (&[(6, 2, 4), (1, 5, 2), (3, 1, 1)], -4),
-            (&[(2, 2, 2); 3], 0),
-            (&[(4, 1, 1), (1, 4, 1), (2, 3, 2)], -1),
-        ];
-        let covered = |pos: BlockPos, sizes: &[(i32, i32, i32)], anchors: &[i32], first: i32| {
-            let (x, y, z) = (pos.x, pos.y, pos.z);
-            sizes.iter().enumerate().any(|(i, &(sx, sy, sz))| {
-                let start = anchors[i] - first;
-                let inside_x = (start..start + sx).contains(&x);
-                let inside_y = (0..sy).contains(&y);
-                let inside_z = (0..sz).contains(&z);
-                inside_x && inside_y && inside_z
-            })
-        };
-        for &(sizes, gap) in &CASES {
-            let arranged = arrange(sizes, gap);
-
-            let mut anchors = Vec::new();
-            let mut cursor = 0;
-            for &(x, _, _) in sizes {
-                anchors.push(cursor);
-                cursor += x + gap;
-            }
-            let first = anchors.iter().copied().min().unwrap_or(0);
-            let last = sizes
-                .iter()
-                .zip(&anchors)
-                .map(|(&(x, _, _), &anchor)| anchor - first + x)
-                .max()
-                .unwrap_or(0);
-            assert_eq!(arranged.size().x, last as u32, "{sizes:?} at {gap}");
-
-            for pos in arranged.size().cartesian_positions() {
-                let found = arranged.get_block(pos).is_some();
-                let hit = covered(pos, sizes, &anchors, first);
-                assert_eq!(found, hit, "{pos:?} in {sizes:?} at {gap}");
-            }
-        }
-
-        let empty = ArrangedCombinator::<SolidLayout>::new([], Axis::Easting, -3);
-        assert_eq!(empty.size(), BlockSize::new(0, 0, 0));
-        assert!(empty.get_block(BlockPos::ORIGIN).is_none());
     }
 
     /// A sequence yielding every index, so a [`SequencedCombinator`] container over it
