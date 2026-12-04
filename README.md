@@ -7,6 +7,11 @@
 
 It is a concrete implementation of the "_formal reduction of redstone music_", pioneeringly validating the feasibility of its formal logic and layout structures.
 
+```bash
+# run the following cargo command in your project directory:
+cargo install nbs-fractal --version ">=0.1.2, <0.2.0"
+```
+
 ## Scope of this work
 
 The main part of this crate is the **analysis and reconstruction of repetitive structures**. As a research branch of formal reduction, the formal rule of repetition has a relatively intuitive representation. But as one kind of formal rule, it does not represent the whole of formal reduction.
