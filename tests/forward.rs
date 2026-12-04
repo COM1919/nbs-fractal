@@ -1,30 +1,29 @@
 //! `forward_layout!` is exported, so a downstream crate can define a `Layout`
 //! wrapper with it.
 
-use nbs_fractal::layout::{Layout, LayoutExt};
-use nbs_fractal::{BlockPos, BlockSize, BlockState, forward_layout};
+use nbs_fractal::{BlockPos, BlockSize, BlockState, forward_layout, layout::Layout};
 
 /// A one-wide solid line, declared from outside the crate.
-struct Solid;
+struct SolidLayout;
 
-impl Layout<()> for Solid {
-    fn block_at_with(&self, pos: BlockPos, _ctx: ()) -> Option<BlockState> {
+impl Layout for SolidLayout {
+    fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
         (0..2).contains(&pos.x).then_some(BlockState::AIR)
     }
 
-    fn size_with(&self, _ctx: ()) -> BlockSize {
+    fn size(&self) -> BlockSize {
         BlockSize::new(2, 1, 1)
     }
 }
 
 /// A wrapper forwarding its `Layout` to the inner `.0` through the macro.
-struct Wrapper(Solid);
+struct WrapperLayout(SolidLayout);
 
-forward_layout!(Wrapper, ());
+forward_layout!(WrapperLayout);
 
 #[test]
 fn forwards_through_the_exported_macro() {
-    let wrapper = Wrapper(Solid);
+    let wrapper = WrapperLayout(SolidLayout);
     assert_eq!(wrapper.size(), BlockSize::new(2, 1, 1));
     assert!(wrapper.get_block(BlockPos::new(1, 0, 0)).is_some());
     assert!(wrapper.get_block(BlockPos::new(2, 0, 0)).is_none());

@@ -3,7 +3,7 @@
 use itertools::iproduct;
 use litematica::model::document::Document;
 use litematica::task::decompress::gzip_with_limit;
-use nbs_fractal::layout::{Layout, LayoutExt, Metadata};
+use nbs_fractal::layout::{Layout, Metadata};
 use nbs_fractal::{BlockPos, BlockSize, BlockState};
 
 const NAME: &str = "Note Block Track Schematic";
@@ -20,12 +20,12 @@ fn block(name: &'static str, props: &[(&'static str, &'static str)]) -> BlockSta
 }
 
 /// A tiny layout exercising note blocks, instruments, and circuit blocks.
-struct Sample;
+struct SampleLayout;
 
 const SIZE: BlockSize = BlockSize::new(4, 3, 3);
 
-impl Layout<()> for Sample {
-    fn block_at_with(&self, pos: BlockPos, _ctx: ()) -> Option<BlockState> {
+impl Layout for SampleLayout {
+    fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
         let harp = [("instrument", "harp"), ("note", "12"), ("powered", "false")];
         let repeater = [
             ("delay", "1"),
@@ -42,7 +42,7 @@ impl Layout<()> for Sample {
         }
     }
 
-    fn size_with(&self, _ctx: ()) -> BlockSize {
+    fn size(&self) -> BlockSize {
         SIZE
     }
 }
@@ -57,7 +57,7 @@ fn metadata() -> Metadata<'static> {
 }
 
 /// The bytes the adapted writer produces.
-fn written(layout: &Sample) -> Vec<u8> {
+fn written(layout: &SampleLayout) -> Vec<u8> {
     let mut bytes = Vec::new();
     layout.as_litematic(metadata(), &mut bytes).unwrap();
     bytes
@@ -82,7 +82,7 @@ fn cells(bytes: &[u8]) -> Vec<BlockState> {
 
 #[test]
 fn round_trips_through_litematica() {
-    let layout = Sample;
+    let layout = SampleLayout;
     let expected: Vec<BlockState> = iproduct!(0..SIZE.y, 0..SIZE.z, 0..SIZE.x)
         .map(|(y, z, x)| layout.get_block_or_air(BlockPos::new(x as i32, y as i32, z as i32)))
         .collect();

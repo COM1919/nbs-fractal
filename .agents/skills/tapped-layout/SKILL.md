@@ -88,4 +88,4 @@ Layer volumes are rebuilt alone and need not sum to the box: 18432 + 14208 +
 `verify` is the truth; `scan` runs a few notes high (5661/5658, 6040/6032,
 6179/6169). Deliver `verify`.
 
-Keep scatter gaps at 8 rt or more.
+Keep scatter gaps at 8 rt or more by default. The tapped layout can build down to 4 rt, but 8 rt remains the conservative decomposition policy.

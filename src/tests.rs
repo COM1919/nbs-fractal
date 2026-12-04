@@ -3,7 +3,7 @@ use rsnbs::note::{Note, NoteStreamExt, Notes, Tone};
 use rsnbs::song::Song;
 use rsnbs::types::{LayerAnchor, Position, Tick, TimeAnchor};
 
-use crate::layout::LayoutExt;
+use crate::layout::Layout;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::{iter::repeat, num::NonZero};
 

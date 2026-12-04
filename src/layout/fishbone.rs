@@ -2,7 +2,7 @@
 
 use super::Layout;
 use super::blocks::{Facing, WireConn, chain_block, inst_block, note_block, repeater, wire_state};
-use super::compose::EvenlyArranged;
+use super::compose::EvenlyArrangedCombinator;
 use crate::{BlockPos, BlockSize, BlockState, forward_layout};
 use rsnbs::note::Tone;
 use rsnbs::types::{Tick, TimeAnchor};
@@ -13,7 +13,7 @@ use std::collections::HashSet;
 // ++++++++++++============++++++++++++============++++++++++++============
 
 /// Multi-line fishbone noteblocks layout.
-pub struct MultiFishboneLayout(EvenlyArranged<FishboneLayout>);
+pub struct MultiFishboneLayout(EvenlyArrangedCombinator<FishboneLayout>);
 
 impl MultiFishboneLayout {
     /// Create a fishbone layout from per-track notes.
@@ -30,18 +30,18 @@ impl MultiFishboneLayout {
             .into_iter()
             .flat_map(|notes| FishboneLayout::new(notes, song_length));
         let pitch = BlockPos::new(8 + gap as i32, 0, 0);
-        Self(EvenlyArranged::new(layouts, pitch, ()))
+        Self(EvenlyArrangedCombinator::new(layouts, pitch))
     }
 }
 
-forward_layout!(MultiFishboneLayout, ());
+forward_layout!(MultiFishboneLayout);
 
 // Layout: FishboneLayout
 //
 // ++++++++++++============++++++++++++============++++++++++++============
 
 /// A fishbone layout for one track.
-pub struct FishboneLayout(EvenlyArranged<Template>);
+pub struct FishboneLayout(EvenlyArrangedCombinator<Template>);
 
 impl FishboneLayout {
     /// Splits a track's notes into as many fishbone lanes as needed, each
@@ -76,12 +76,13 @@ impl FishboneLayout {
 
         lanes.into_iter().map(|columns| {
             let templates = columns.into_iter().map(Template::new);
-            Self(EvenlyArranged::new(templates, BlockPos::new(0, 0, 2), ()))
+            let layout = EvenlyArrangedCombinator::new(templates, BlockPos::new(0, 0, 2));
+            Self(layout)
         })
     }
 }
 
-forward_layout!(FishboneLayout, ());
+forward_layout!(FishboneLayout);
 
 // Templates: Template
 //
@@ -120,8 +121,8 @@ impl Template {
     }
 }
 
-impl<Ctx: Copy> Layout<Ctx> for Template {
-    fn block_at_with(&self, pos: BlockPos, _ctx: Ctx) -> Option<BlockState> {
+impl Layout for Template {
+    fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
         use Facing::{East, South};
         use WireConn::*;
         let g = pos.x as usize / 2;
@@ -160,13 +161,13 @@ impl<Ctx: Copy> Layout<Ctx> for Template {
         main(pos.y).or_else(|| branch(pos.y))
     }
 
-    fn size_with(&self, _ctx: Ctx) -> BlockSize {
+    fn size(&self) -> BlockSize {
         BlockSize::new(8, 2, 3)
     }
 
     /// The blocks a cell can draw: the spine and clock pass-through, one rib per
     /// group, and one note and instrument block per stored tone.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _ctx: Ctx) {
+    fn block_palette(&self, out: &mut HashSet<BlockState>) {
         use Facing::{East, South};
         use WireConn::*;
         out.extend([

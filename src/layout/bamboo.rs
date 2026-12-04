@@ -1,10 +1,10 @@
 //! Note bamboo: the joint template of a compact line.
 //!
-//! A compact line is built from [`Joint`]s, each a bamboo joint whose stem carries
+//! A compact line is built from [`JointTemplate`]s, each a bamboo joint whose stem carries
 //! the repeaters and whose cap carries the note blocks. Joints stack end to end
-//! into one long culm, and each is read within the row's south-bound flag, so it
-//! learns the facing from its parent instead of storing it. [`Joint::next`] draws
-//! them one at a time from a shared [`Events`] stream.
+//! into one long culm, and each stores the row's south-bound flag that fixes its
+//! facing. [`JointTemplate::next`] draws them one at a time from a shared [`Events`]
+//! stream.
 
 use super::Layout;
 use super::blocks::{Facing, WireConn, chain_block, inst_block, note_block, repeater, wire_state};
@@ -106,9 +106,7 @@ impl<I: Iterator<Item = (RedStoneTick, T)>, T: Into<Tone>> Iterator for Events<I
             self.wait -= 1;
             return Some(None);
         }
-        let Some(note) = self.cache.pop() else {
-            return None;
-        };
+        let note = self.cache.pop()?;
         if self.cache.is_empty() {
             self.refresh();
         }
@@ -116,19 +114,21 @@ impl<I: Iterator<Item = (RedStoneTick, T)>, T: Into<Tone>> Iterator for Events<I
     }
 }
 
-// Joint: the smallest unit of a row
+// JointTemplate: the smallest unit of a row
 // ++++++++++++============++++++++++++============++++++++++++============
 
 /// One joint of a compact row: a stem carrying `stem` tick repeaters or bare
 /// wire, and a cap of up to three notes.
 #[derive(Clone, Copy)]
-pub enum Joint {
+pub enum JointTemplate {
     /// A stem topped by a repeater instead of notes, used to delay in place.
     Hold {
         /// Ticks in the stem.
         stem: RedStoneTick,
         /// Ticks the cap repeater adds.
         cap: RedStoneTick,
+        /// Which way this joint faces.
+        south_bound: bool,
     },
     /// Bare wire sinking three notes into this row's chain, with no delay.
     Sink {
@@ -136,6 +136,8 @@ pub enum Joint {
         raised: bool,
         /// Notes played on the cap.
         cap: [Option<Tone>; 3],
+        /// Which way this joint faces.
+        south_bound: bool,
     },
     /// Bare wire riding upward and two notes on the cap, with no delay.
     Node {
@@ -143,6 +145,8 @@ pub enum Joint {
         raised: bool,
         /// Notes played on the cap.
         cap: [Option<Tone>; 2],
+        /// Which way this joint faces.
+        south_bound: bool,
     },
     /// A delayed stem sinking three notes into this row's chain.
     DelayedSink {
@@ -150,6 +154,8 @@ pub enum Joint {
         stem: RedStoneTick,
         /// Notes played on the cap.
         cap: [Option<Tone>; 3],
+        /// Which way this joint faces.
+        south_bound: bool,
     },
     /// A delayed stem riding upward and two notes on the cap.
     DelayedNode {
@@ -157,10 +163,12 @@ pub enum Joint {
         stem: RedStoneTick,
         /// Notes played on the cap.
         cap: [Option<Tone>; 2],
+        /// Which way this joint faces.
+        south_bound: bool,
     },
 }
 
-impl Joint {
+impl JointTemplate {
     // Constructors...
 
     /// Draws the next joint from `events`, carrying `state` across, or `None`
@@ -174,6 +182,7 @@ impl Joint {
         state: &mut State,
         repeater_coarse: Option<NonZero<RedStoneTick>>,
         closing: bool,
+        south_bound: bool,
     ) -> Option<Self> {
         let coarse = repeater_coarse.map_or(RedStoneTick::MAX, NonZero::get);
         debug_assert!(!(coarse == 1 && state.chained));
@@ -195,10 +204,13 @@ impl Joint {
         let (stem, cap) = bought.unwrap_or((wait, 0));
         events.take_waits(stem + cap);
         let placed = bought.map_or(count, |_| 0);
-        let joint = match (cap > 0, terminal) {
-            (true, _) => Self::hold(stem, cap),
-            (false, true) => Self::sink(stem, events.take_notes(placed), state.raised),
-            (false, false) => Self::node(stem, events.take_notes(placed), state.raised),
+
+        let joint = if cap > 0 {
+            Self::hold(stem, cap, south_bound)
+        } else if terminal {
+            Self::sink(stem, events.take_notes(placed), state.raised, south_bound)
+        } else {
+            Self::node(stem, events.take_notes(placed), state.raised, south_bound)
         };
 
         state.terminal = matches!(joint, Self::Sink { .. } | Self::DelayedSink { .. });
@@ -208,27 +220,57 @@ impl Joint {
     }
 
     /// A joint holding its cap repeater for `cap` extra ticks.
-    pub fn hold(stem: RedStoneTick, cap: RedStoneTick) -> Self {
-        Self::Hold { stem, cap }
+    pub fn hold(stem: RedStoneTick, cap: RedStoneTick, south_bound: bool) -> Self {
+        Self::Hold {
+            stem,
+            cap,
+            south_bound,
+        }
     }
 
     /// A joint sinking three notes into the row's chain.
     ///
     /// A delayed stem is all repeaters, so `raised` only bears on a bare wire.
-    pub fn sink(stem: RedStoneTick, cap: [Option<Tone>; 3], raised: bool) -> Self {
+    pub fn sink(
+        stem: RedStoneTick,
+        cap: [Option<Tone>; 3],
+        raised: bool,
+        south_bound: bool,
+    ) -> Self {
         match stem {
-            0 => Self::Sink { raised, cap },
-            stem => Self::DelayedSink { stem, cap },
+            0 => Self::Sink {
+                raised,
+                cap,
+                south_bound,
+            },
+            stem => Self::DelayedSink {
+                stem,
+                cap,
+                south_bound,
+            },
         }
     }
 
     /// A joint riding the wire into the next row.
     ///
     /// A delayed stem is all repeaters, so `raised` only bears on a bare wire.
-    pub fn node(stem: RedStoneTick, cap: [Option<Tone>; 2], raised: bool) -> Self {
+    pub fn node(
+        stem: RedStoneTick,
+        cap: [Option<Tone>; 2],
+        raised: bool,
+        south_bound: bool,
+    ) -> Self {
         match stem {
-            0 => Self::Node { raised, cap },
-            stem => Self::DelayedNode { stem, cap },
+            0 => Self::Node {
+                raised,
+                cap,
+                south_bound,
+            },
+            stem => Self::DelayedNode {
+                stem,
+                cap,
+                south_bound,
+            },
         }
     }
 
@@ -237,18 +279,29 @@ impl Joint {
     /// Ticks the stem delays.
     pub fn stem(&self) -> RedStoneTick {
         match *self {
-            Joint::Sink { .. } | Joint::Node { .. } => 0,
-            Joint::Hold { stem, .. }
-            | Joint::DelayedSink { stem, .. }
-            | Joint::DelayedNode { stem, .. } => stem,
+            JointTemplate::Sink { .. } | JointTemplate::Node { .. } => 0,
+            JointTemplate::Hold { stem, .. }
+            | JointTemplate::DelayedSink { stem, .. }
+            | JointTemplate::DelayedNode { stem, .. } => stem,
         }
     }
 
     /// Whether the previous cap raises the bare wire.
     pub fn raised(&self) -> bool {
         match *self {
-            Joint::Sink { raised, .. } | Joint::Node { raised, .. } => raised,
+            JointTemplate::Sink { raised, .. } | JointTemplate::Node { raised, .. } => raised,
             _ => unreachable!(),
+        }
+    }
+
+    /// Which way this joint faces.
+    pub fn south_bound(&self) -> bool {
+        match *self {
+            Self::Hold { south_bound, .. }
+            | Self::Sink { south_bound, .. }
+            | Self::Node { south_bound, .. }
+            | Self::DelayedSink { south_bound, .. }
+            | Self::DelayedNode { south_bound, .. } => south_bound,
         }
     }
 
@@ -260,7 +313,7 @@ impl Joint {
 
     /// The bare wire a joint rides: a node's cap climbs onto its own wire, while
     /// a sink's cap meets it flat.
-    fn wire(&self, south_bound: bool) -> BlockState {
+    fn wire(&self) -> BlockState {
         use WireConn::*;
         let forward = match *self {
             Self::Node { .. } => Up,
@@ -268,7 +321,7 @@ impl Joint {
             _ => unreachable!(),
         };
         let backward = if self.raised() { Up } else { Side };
-        let (north, south) = match south_bound {
+        let (north, south) = match self.south_bound() {
             true => (backward, forward),
             false => (forward, backward),
         };
@@ -276,9 +329,10 @@ impl Joint {
     }
 }
 
-impl Layout<bool> for Joint {
-    fn block_at_with(&self, pos: BlockPos, south_bound: bool) -> Option<BlockState> {
-        use {Facing::*, Joint::*};
+impl Layout for JointTemplate {
+    fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
+        use {Facing::*, JointTemplate::*};
+        let south_bound = self.south_bound();
         let local_z = if south_bound { pos.z } else { 1 - pos.z };
         let facing = || if south_bound { South } else { North };
         let repeater = |delay: RedStoneTick| repeater(delay.to_string(), facing(), false, false);
@@ -287,7 +341,7 @@ impl Layout<bool> for Joint {
         let stem = || match (pos.x, pos.y) {
             (1, 0) => Some(chain_block()),
             (1, 1) => Some(match self.stem() {
-                0 => self.wire(south_bound),
+                0 => self.wire(),
                 stem => repeater(stem),
             }),
             _ => None,
@@ -324,32 +378,35 @@ impl Layout<bool> for Joint {
         }
     }
 
-    fn size_with(&self, _ctx: bool) -> BlockSize {
+    fn size(&self) -> BlockSize {
         BlockSize::new(3, 3, 2)
     }
 
     /// The blocks a joint can draw: its chain stem, the repeater or bare wire its
     /// stem rides, the wire a node's cap climbs onto, and one note and instrument
     /// block per stored tone.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, south_bound: bool) {
+    fn block_palette(&self, out: &mut HashSet<BlockState>) {
         use Facing::{North, South};
-        let facing = if south_bound { South } else { North };
+        let facing = if self.south_bound() { South } else { North };
         let repeater = |delay: RedStoneTick| repeater(delay.to_string(), facing, false, false);
         out.insert(chain_block());
         match self.stem() {
-            0 => out.insert(self.wire(south_bound)),
+            0 => out.insert(self.wire()),
             stem => out.insert(repeater(stem)),
         };
-        if let Joint::Hold { cap, .. } = *self {
+        if let JointTemplate::Hold { cap, .. } = *self {
             out.insert(repeater(cap));
         }
-        if matches!(self, Joint::Node { .. } | Joint::DelayedNode { .. }) {
+        if matches!(
+            self,
+            JointTemplate::Node { .. } | JointTemplate::DelayedNode { .. }
+        ) {
             out.insert(Self::lifted_wire());
         }
         let caps: &[Option<Tone>] = match self {
-            Joint::Hold { .. } => &[],
-            Joint::Node { cap, .. } | Joint::DelayedNode { cap, .. } => cap,
-            Joint::Sink { cap, .. } | Joint::DelayedSink { cap, .. } => cap,
+            JointTemplate::Hold { .. } => &[],
+            JointTemplate::Node { cap, .. } | JointTemplate::DelayedNode { cap, .. } => cap,
+            JointTemplate::Sink { cap, .. } | JointTemplate::DelayedSink { cap, .. } => cap,
         };
         for tone in caps.iter().flatten() {
             out.insert(note_block(Some(tone), || BlockState::AIR));

@@ -1,15 +1,17 @@
 //! Analysis CLI: optimal Tapped match rules, and TEC group verification.
 
 use clap::Parser;
-use nbs_fractal::analysis::reuse::autocorrelation;
-use nbs_fractal::analysis::{BoundedTec, TePlane, TransEqClass};
+use nbs_fractal::analysis::{BoundedTec, TePlane, TransEqClass, reuse::autocorrelation};
 use rsnbs::note::{Note, NoteStreamExt, Notes, Tone};
 use rsnbs::song::Song;
 use rsnbs::types::{Position, Tick, TimeAnchor};
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZero;
 
-/// Default smallest scatter gap, in redstone ticks.
+/// Default smallest scatter gap for `scan`, in redstone ticks.
+///
+/// This is a conservative decomposition policy: the tapped layout can build
+/// segments down to 4 rt, but 8 rt keeps the search away from the segment floor.
 const DEFAULT_MIN_GAP: Tick = 8;
 
 // Cli

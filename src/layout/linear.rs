@@ -4,7 +4,8 @@ use super::Layout;
 use super::base::{counts, signed, size_of};
 use super::blocks::{Facing, WireConn, chain_block, inst_block, note_block, repeater};
 use super::blocks::{redstone_block, sticky_piston, wire_state};
-use super::compose::{Clipped, EvenlyArranged, Overlaid, Provided, WithFloor};
+use super::compose::{ClippedCombinator, EvenlyArrangedCombinator};
+use super::compose::{OverlaidCombinator, WithFloorCombinator};
 use crate::{BlockPos, BlockSize, BlockState, forward_layout};
 use rsnbs::note::Tone;
 use rsnbs::types::{Tick, TimeAnchor};
@@ -15,7 +16,7 @@ use std::{collections::HashSet, iter::from_fn, num::NonZero, vec::IntoIter as Ve
 // ++++++++++++============++++++++++++============++++++++++++============
 
 /// Multi-line linear noteblocks layout.
-pub struct MultiLinearLayout(EvenlyArranged<LinearLayout>);
+pub struct MultiLinearLayout(EvenlyArrangedCombinator<LinearLayout>);
 
 impl MultiLinearLayout {
     /// Create a linear layout from per-track notes.
@@ -34,14 +35,14 @@ impl MultiLinearLayout {
             LinearLayout::from_cells(cells, scale, None, 0)
         });
         let pitch = BlockPos::new(scale.width() + gap as i32, 0, 0);
-        Self(EvenlyArranged::new(layouts, pitch, ()))
+        Self(EvenlyArrangedCombinator::new(layouts, pitch))
     }
 }
 
-forward_layout!(MultiLinearLayout, ());
+forward_layout!(MultiLinearLayout);
 
 /// Multi-track linear layout stacked vertically, each with a floor platform below.
-pub struct StackedLinearLayout(EvenlyArranged<WithFloor<LinearLayout>>);
+pub struct StackedLinearLayout(EvenlyArrangedCombinator<WithFloorCombinator<LinearLayout>>);
 
 impl StackedLinearLayout {
     /// Create a stacked linear layout from per-track notes.
@@ -49,7 +50,7 @@ impl StackedLinearLayout {
         tracks: Trks,
         wrap_length: Option<NonZero<usize>>,
         gap: u32,
-        full: bool,
+        full_floor: bool,
         song_length: Tick,
     ) -> Self
     where
@@ -64,16 +65,16 @@ impl StackedLinearLayout {
         let layouts = tracks.into_iter().flat_map(|notes| {
             let cells = Cells::new(notes, scale, song_length);
             let layer = LinearLayout::from_cells(cells, scale, wrap_length, gap);
-            layer.map(|layout| WithFloor::new(layout, full))
+            layer.map(|layout| WithFloorCombinator::new(layout, full_floor))
         });
         let pitch = BlockPos::new(0, 4, 0);
-        Self(EvenlyArranged::new(layouts, pitch, ()))
+        Self(EvenlyArrangedCombinator::new(layouts, pitch))
     }
 }
 
-forward_layout!(StackedLinearLayout, ());
+forward_layout!(StackedLinearLayout);
 
-// Layout: LinearLayout & Row
+// Layout: LinearLayout & RowLayout
 //
 // The structural layout layer is the hierarchy that generates and organizes
 // layouts; it produces no blocks itself and only performs layout.
@@ -82,7 +83,7 @@ forward_layout!(StackedLinearLayout, ());
 
 /// A foldable timeline with side branches for one track: each backbone carries
 /// one unit of branch, played evenly along time.
-pub struct LinearLayout(Clipped<EvenlyArranged<Row>>);
+pub struct LinearLayout(ClippedCombinator<EvenlyArrangedCombinator<RowLayout>>);
 
 impl LinearLayout {
     /// Builds the foldable timeline for one track from its notes.
@@ -122,23 +123,23 @@ impl LinearLayout {
             let rows = (0..cells.len()).step_by(row_length).map(|start| {
                 let index = start / row_length;
                 let region = cells.window(start, row_length);
-                Row::new(region, scale, width, index > 0, index % 2 == 0, row_length)
+                let leading = index > 0;
+                let south = index.is_multiple_of(2);
+                RowLayout::new(region, scale, width, leading, south, row_length)
             });
-            Some(Self(Clipped::new(
-                EvenlyArranged::new(rows, pitch, ()),
-                clip,
-                (),
-            )))
+            let arranged = EvenlyArrangedCombinator::new(rows, pitch);
+            let layout = ClippedCombinator::new(arranged, clip);
+            Some(Self(layout))
         })
     }
 }
 
-forward_layout!(LinearLayout, ());
+forward_layout!(LinearLayout);
 
-/// One directional row of template cells, read within the [`Frame`] it holds.
-struct Row(Provided<Frame, Overlaid<Turn, EvenlyArranged<Template>>>);
+/// One directional row of template cells.
+struct RowLayout(OverlaidCombinator<TurnTemplate, EvenlyArrangedCombinator<Template>>);
 
-impl Row {
+impl RowLayout {
     /// Arranges its region of cells in the row direction, draining them.
     pub(crate) fn new(
         cells: &mut [Cell],
@@ -150,27 +151,22 @@ impl Row {
     ) -> Self {
         let templates: Vec<Template> = cells
             .iter_mut()
-            .map(|cell| Template::new(cell, scale))
+            .map(|cell| Template::new(cell, scale, south_bound))
             .collect();
         // every row spans the full `row_length`
         let depth = 2 * row_length as i32 + 2;
         let pitch = BlockPos::new(0, 0, if south_bound { 2 } else { -2 });
-        let frame = Frame {
-            scale,
-            width,
-            south_bound,
-        };
-        let cells = EvenlyArranged::new(templates, pitch, frame);
-        let turn = Turn::new(leading_turn);
-        let size = BlockPos::new(width, signed(cells.size_with(frame)).y, depth);
+        let cells = EvenlyArrangedCombinator::new(templates, pitch);
+        let turn = TurnTemplate::new(leading_turn, width, south_bound);
+        let size = BlockPos::new(width, signed(cells.size()).y, depth);
         let turn_anchor = BlockPos::new(0, 0, if south_bound { 0 } else { -1 });
         let cells_anchor = BlockPos::new(-1, 0, if south_bound { 1 } else { -2 });
-        let inner = Overlaid::new(turn_anchor, turn, cells_anchor, cells, size_of(size), frame);
-        Self(Provided::new(frame, inner))
+        let inner = OverlaidCombinator::new(turn_anchor, turn, cells_anchor, cells, size_of(size));
+        Self(inner)
     }
 }
 
-forward_layout!(Row, ());
+forward_layout!(RowLayout);
 
 // Containers: Cells & ScaleMode
 //
@@ -317,27 +313,22 @@ impl ScaleMode {
     }
 }
 
-// Templates: Template & Turn
+// Templates: Template & TurnTemplate
 //
 // The template layer only produces placeable structures; it does not depend on
 // any layout structure and can be fully constructed on its own.
 //
 // ++++++++++++============++++++++++++============++++++++++++============
 
-/// The row-level context every template and turn in a row is read within: the
-/// scale its cells are cut at, the width it spans, and which way it faces.
-#[derive(Clone, Copy)]
-struct Frame {
-    scale: ScaleMode,
-    width: i32,
-    south_bound: bool,
-}
-
 /// Template cell: the notes a cell carries, cut at its row's scale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Template {
     main: [Option<Tone>; 2],
     branch: Branch,
+    /// The scale this cell is cut at.
+    scale: ScaleMode,
+    /// Which way its row faces.
+    south_bound: bool,
 }
 
 /// Notes carried past the two fixed main-line slots.
@@ -366,8 +357,8 @@ impl Branch {
 }
 
 impl Template {
-    /// Takes one cell out of the region, at the `scale` its row is cut at.
-    fn new(cell: &mut Cell, scale: ScaleMode) -> Self {
+    /// Takes one cell out of the region, cut at `scale`.
+    fn new(cell: &mut Cell, scale: ScaleMode, south_bound: bool) -> Self {
         let main = [cell.main.next(), cell.main.next()];
         let branch = match cell.branch.next() {
             None => Branch::Unbranched(cell.main.next()),
@@ -375,20 +366,25 @@ impl Template {
             Some(first) => Branch::Repeater([Some(first), cell.branch.next(), cell.branch.next()]),
         };
 
-        Self { main, branch }
+        Self {
+            main,
+            branch,
+            scale,
+            south_bound,
+        }
     }
 }
 
-impl Layout<Frame> for Template {
-    fn block_at_with(&self, pos: BlockPos, frame: Frame) -> Option<BlockState> {
+impl Layout for Template {
+    fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
         use self::{Branch::*, Facing::*};
-        let south_bound = frame.south_bound;
+        let scale = self.scale;
+        let south_bound = self.south_bound;
         let local_z = if south_bound { pos.z } else { 2 - pos.z };
-        let local_x = frame.scale.width() - pos.x - 1;
+        let local_x = scale.width() - pos.x - 1;
         let facing = if south_bound { South } else { North };
-        let main_repeater = || repeater(frame.scale.scale().to_string(), facing, false, false);
-        let branch_repeater =
-            || repeater((frame.scale.scale() / 2).to_string(), West, false, false);
+        let main_repeater = || repeater(scale.scale().to_string(), facing, false, false);
+        let branch_repeater = || repeater((scale.scale() / 2).to_string(), West, false, false);
         match (self.branch, local_x, pos.y, local_z) {
             (_any_branch, 1, 0, 0) => Some(chain_block()),
             (_any_branch, 1, 1, 0) => Some(main_repeater()),
@@ -421,19 +417,19 @@ impl Layout<Frame> for Template {
         }
     }
 
-    fn size_with(&self, frame: Frame) -> BlockSize {
-        counts(frame.scale.width(), 2, 3)
+    fn size(&self) -> BlockSize {
+        counts(self.scale.width(), 2, 3)
     }
 
     /// The blocks a cell can draw: its fixed circuit row, the branch hardware its
     /// shape calls for, and one note and instrument block per stored tone.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, frame: Frame) {
+    fn block_palette(&self, out: &mut HashSet<BlockState>) {
         use Facing::{North, South};
-        let facing = match frame.south_bound {
+        let facing = match self.south_bound {
             true => South,
             false => North,
         };
-        let scale = frame.scale.scale();
+        let scale = self.scale.scale();
         let main = repeater(scale.to_string(), facing, false, false);
         out.extend([chain_block(), main]);
         if matches!(self.branch, Branch::Repeater(_)) {
@@ -456,24 +452,32 @@ impl Layout<Frame> for Template {
 /// A leaf layout built from the row width and orientation alone, independent
 /// of the surrounding row and cell arrangement. An unconnected turn leaves its
 /// layer empty, preserving the row's fixed depth.
-struct Turn {
+struct TurnTemplate {
     connected: bool,
+    /// The width this turn spans.
+    width: i32,
+    /// Which way this turn faces.
+    south_bound: bool,
 }
 
-impl Turn {
+impl TurnTemplate {
     /// A turn facing the row's travel direction, wired up only when connected.
-    fn new(connected: bool) -> Self {
-        Self { connected }
+    fn new(connected: bool, width: i32, south_bound: bool) -> Self {
+        Self {
+            connected,
+            width,
+            south_bound,
+        }
     }
 }
 
-impl Layout<Frame> for Turn {
-    fn block_at_with(&self, pos: BlockPos, frame: Frame) -> Option<BlockState> {
+impl Layout for TurnTemplate {
+    fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
         use self::WireConn::*;
         if !self.connected {
             return Option::None;
         }
-        match (pos.y, frame.width - 1 - pos.x, frame.south_bound) {
+        match (pos.y, self.width - 1 - pos.x, self.south_bound) {
             (1, 1, true) => Some(wire_state(Side, Idle, Idle, Side, "0")),
             (1, 1, false) => Some(wire_state(Side, Idle, Side, Idle, "0")),
             (1, 2.., _) => Some(wire_state(Side, Side, Idle, Idle, "0")),
@@ -482,12 +486,12 @@ impl Layout<Frame> for Turn {
         }
     }
 
-    fn size_with(&self, frame: Frame) -> BlockSize {
-        counts(frame.width, 2, 1)
+    fn size(&self) -> BlockSize {
+        counts(self.width, 2, 1)
     }
 
     /// The blocks a turn can draw: its connector wires and the chain it rides on.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _frame: Frame) {
+    fn block_palette(&self, out: &mut HashSet<BlockState>) {
         if !self.connected {
             return;
         }

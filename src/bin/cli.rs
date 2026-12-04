@@ -2,12 +2,13 @@ use clap::Parser;
 use itertools::Either;
 use nbs_fractal::analysis::reuse::{plan_to_tecs, reuse_flow};
 use nbs_fractal::analysis::{BoundedTec, TePlane, TransEqClass};
-use nbs_fractal::layout::Metadata;
 use nbs_fractal::layout::compact::MultiCompactLayout;
-use nbs_fractal::layout::compose::WithFloor;
+use nbs_fractal::layout::compose::WithFloorCombinator;
+use nbs_fractal::layout::fishbone::MultiFishboneLayout;
 use nbs_fractal::layout::linear::{MultiLinearLayout, StackedLinearLayout};
 use nbs_fractal::layout::tapped::TappedLayout;
-use nbs_fractal::layout::{LayoutExt, fishbone::MultiFishboneLayout, torrent::TorrentLayout};
+use nbs_fractal::layout::torrent::TorrentLayout;
+use nbs_fractal::layout::{Layout, Metadata};
 use rsnbs::note::{Note, NoteStreamExt, Notes, Tone};
 use rsnbs::song::{Layer, Song};
 use rsnbs::types::{Position, Tick, TimeAnchor};
@@ -330,10 +331,10 @@ impl Decompose {
             0 => usize::MAX,
             n => n,
         };
-        // A tapped layer needs a scatter gap of at least 8 redstone ticks
-        // (repeater coarse >= 4), and the layers are rescaled before that
-        // layout reads them, so the budget is spent in the rescaled domain.
-        // Layers still under that gap are absorbed back into the residual.
+        // Decompose keeps a conservative 8 redstone-tick floor. The tapped
+        // layout can build 4 rt segments, but 8 rt is the decomposition policy;
+        // the layers are rescaled before that layout reads them, so the budget
+        // is spent in the rescaled domain. Layers under that gap stay residual.
         let min_step = redstone_step(&song, 8);
         let (plan, _, residual) = reuse_flow(&all_plane, 6, max_layers, min_step);
         let (tecs, skipped) = plan_to_tecs(plan, residual, min_step);
@@ -552,7 +553,7 @@ impl Tapped {
 
 /// Writes the layout as a streaming litematic projection, wrapping the layout in
 /// a floor platform when requested, and reports it.
-fn write_schematic<L: LayoutExt>(layout: L, floor: Floor, description: String, output: &str) {
+fn write_schematic<L: Layout>(layout: L, floor: Floor, description: String, output: &str) {
     const NAME: &str = "Note Block Track Schematic";
     const AUTHOR: &str = "nbs-fractal";
     let metadata = Metadata {
@@ -564,7 +565,7 @@ fn write_schematic<L: LayoutExt>(layout: L, floor: Floor, description: String, o
     let file = File::create(output).unwrap();
     match floor {
         Floor::None => layout.as_litematic(metadata, file),
-        _ => WithFloor::new(layout, floor.full()).as_litematic(metadata, file),
+        _ => WithFloorCombinator::new(layout, floor.full()).as_litematic(metadata, file),
     }
     .unwrap();
     eprintln!("Wrote {output}");

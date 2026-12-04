@@ -1,14 +1,12 @@
 //! Compact note block layouts for NBS song projection.
 
 use super::Layout;
-use super::bamboo::{Events, Joint, State};
+use super::bamboo::{Events, JointTemplate, State};
 use super::blocks::{Facing, WireConn, chain_block, inst_block, note_block, repeater, wire_state};
-use super::compose::{Clipped, EvenlyArranged, Provided, WithFloor};
+use super::compose::{ClippedCombinator, EvenlyArrangedCombinator, WithFloorCombinator};
 use crate::{BlockPos, BlockSize, BlockState, RedStoneTick, forward_layout};
 use rsnbs::note::Tone;
-use std::collections::HashSet;
-use std::iter;
-use std::num::NonZero;
+use std::{collections::HashSet, iter, num::NonZero};
 
 // Shell: MultiCompactLayout
 //
@@ -16,7 +14,7 @@ use std::num::NonZero;
 
 /// Compact variable-length packed structure: one packed line per track, stacked
 /// vertically.
-pub struct MultiCompactLayout(EvenlyArranged<WithFloor<CompactLayout>>);
+pub struct MultiCompactLayout(EvenlyArrangedCombinator<WithFloorCombinator<CompactLayout>>);
 
 impl MultiCompactLayout {
     /// Create a multi-track compact layout from multiple redstone note groups,
@@ -25,7 +23,7 @@ impl MultiCompactLayout {
         tracks: Trks,
         wrap_length: Option<NonZero<usize>>,
         gap: u32,
-        full: bool,
+        full_floor: bool,
     ) -> Self
     where
         Trks: IntoIterator<Item = (Trk, Option<NonZero<RedStoneTick>>)>,
@@ -34,20 +32,21 @@ impl MultiCompactLayout {
     {
         let layers = tracks.into_iter().map(|(notes, coarse)| {
             let line = CompactLayout::new(notes, coarse, wrap_length, gap);
-            WithFloor::new(line, full)
+            WithFloorCombinator::new(line, full_floor)
         });
-        Self(EvenlyArranged::new(layers, BlockPos::new(0, 4, 0), ()))
+        let layout = EvenlyArrangedCombinator::new(layers, BlockPos::new(0, 4, 0));
+        Self(layout)
     }
 }
 
-forward_layout!(MultiCompactLayout, ());
+forward_layout!(MultiCompactLayout);
 
-// Layout: CompactLayout & Row
+// Layout: CompactLayout & RowLayout
 //
 // ++++++++++++============++++++++++++============++++++++++++============
 
 /// One track's compact line: a variable-length packed structure.
-pub struct CompactLayout(Provided<u32, Clipped<EvenlyArranged<Row>>>);
+pub struct CompactLayout(ClippedCombinator<EvenlyArrangedCombinator<RowLayout>>);
 
 impl CompactLayout {
     /// Builds one track's compact line at the given inter-track `gap`.
@@ -57,30 +56,35 @@ impl CompactLayout {
         wrap_length: Option<NonZero<usize>>,
         gap: u32,
     ) -> Self {
-        Self::from_rows(Row::new(notes, repeater_coarse, wrap_length), 4 + gap)
+        let width = 4 + gap;
+        let rows = Row::new(notes, repeater_coarse, wrap_length);
+        Self::from_rows(rows, width)
     }
 
-    /// Lays already-read rows out as one line `width` blocks wide.
+    /// Lays already-read rows as one line `width` wide; panics below 3.
     pub fn from_rows(rows: impl IntoIterator<Item = Row>, width: u32) -> Self {
+        assert!(
+            width >= 3,
+            "compact width {width} is below the minimum of 3"
+        );
         let pitch = BlockPos::new(i32::try_from(width).unwrap() - 2, 0, 0);
-        let rows = EvenlyArranged::new(rows, pitch, width);
+        let rows = rows.into_iter().map(|row| RowLayout::new(row, width));
+        let rows = EvenlyArrangedCombinator::new(rows, pitch);
         let clip = BlockPos::new(i32::try_from(width).unwrap() - 3, 0, 0);
-        Self(Provided::new(width, Clipped::new(rows, clip, width)))
+        Self(ClippedCombinator::new(rows, clip))
     }
 }
 
-forward_layout!(CompactLayout, ());
+forward_layout!(CompactLayout);
 
-/// One row of a track: its turn and the joints that follow it.
+/// One row's content before its final width is known.
 pub struct Row {
     /// The turn that leads into this row.
     turn: Turn,
     /// The joints after the turn, one per column.
-    joints: EvenlyArranged<Joint>,
+    joints: EvenlyArrangedCombinator<JointTemplate>,
     /// Columns the row occupies, its turn included.
     columns: usize,
-    /// Which way this pass of the serpentine runs.
-    south_bound: bool,
 }
 
 impl Row {
@@ -90,63 +94,96 @@ impl Row {
         repeater_coarse: Option<NonZero<RedStoneTick>>,
         wrap_length: Option<NonZero<usize>>,
     ) -> impl Iterator<Item = Self> {
+        let coarse = repeater_coarse;
         let len = wrap_length.map_or(usize::MAX, NonZero::get);
         // states
         let mut events = Events::new(notes.into_iter().peekable(), RedStoneTick::MAX);
         let mut state = State::default();
-        let mut south_bound = true;
+        let mut south = true;
 
         iter::from_fn(move || {
-            // content
-            let turn = Turn::next(&mut events, &mut state, repeater_coarse, len == 1)?;
-            let joints = (1..len)
-                .map_while(|c| Joint::next(&mut events, &mut state, repeater_coarse, c + 1 == len));
-            // layout
-            let pitch_z = if south_bound { 2 } else { -2 };
-            let joints = EvenlyArranged::new(joints, BlockPos::new(0, 0, pitch_z), south_bound);
+            // content and lattice both take the direction this pass runs
+            let turn = Turn::next(&mut events, &mut state, coarse, len == 1, south)?;
+            let joints = (1..len).map_while(|c| {
+                let closing = c + 1 == len;
+                JointTemplate::next(&mut events, &mut state, coarse, closing, south)
+            });
+            let pitch_z = if south { 2 } else { -2 };
+            let joints = EvenlyArrangedCombinator::new(joints, BlockPos::new(0, 0, pitch_z));
             let columns = wrap_length.map_or_else(|| joints.as_ref().len() + 1, |w| w.get());
-            // result
-            south_bound = !south_bound;
+            south = !south;
             Some(Self {
                 turn,
                 joints,
                 columns,
-                south_bound,
             })
         })
     }
 }
 
-impl Layout<u32> for Row {
-    fn block_at_with(&self, pos: BlockPos, width: u32) -> Option<BlockState> {
-        debug_assert!(width >= 3, "width '{width}' is below the minimum width");
-        let far_z = i32::try_from(self.columns).unwrap() * 2 - 1;
-        // in border == is turning
-        if pos.z == 0 || pos.z == far_z {
-            let anchor_turn = BlockPos::new(0, 0, if self.south_bound { 0 } else { far_z });
-            self.turn
-                .get_block_with(pos - anchor_turn, (width, self.south_bound))
-        // in joints
-        } else {
-            let anchor_joints = BlockPos::new(i32::try_from(width).unwrap() - 3, 0, 1);
-            self.joints
-                .get_block_with(pos - anchor_joints, self.south_bound)
+/// A row drawn at a known width; the only layout form of [`Row`].
+pub struct RowLayout {
+    /// The row's turn, drawn at the final width.
+    turn: TurnTemplate,
+    /// The joints after the turn, one per column.
+    joints: EvenlyArrangedCombinator<JointTemplate>,
+    /// Columns the row occupies, its turn included.
+    columns: usize,
+}
+
+impl RowLayout {
+    /// Wraps `row` at `width`; panics if `width` is below 3.
+    pub fn new(row: Row, width: u32) -> Self {
+        assert!(
+            width >= 3,
+            "compact width {width} is below the minimum of 3"
+        );
+        let Row {
+            turn,
+            joints,
+            columns,
+        } = row;
+        let turn = TurnTemplate::new(turn, width);
+        Self {
+            turn,
+            joints,
+            columns,
         }
-    }
-
-    fn size_with(&self, width: u32) -> BlockSize {
-        let size_z = u32::try_from(self.columns).unwrap() * 2;
-        BlockSize::new(width, 3, size_z)
-    }
-
-    /// The union of the turn's and the joints' palettes.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, width: u32) {
-        self.turn.block_palette_with(out, (width, self.south_bound));
-        self.joints.block_palette_with(out, self.south_bound);
     }
 }
 
-// Template: Turn
+impl Layout for RowLayout {
+    fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
+        let far_z = i32::try_from(self.columns).unwrap() * 2 - 1;
+        // in border == is turning
+        if pos.z == 0 || pos.z == far_z {
+            let direction = self.turn.south_bound();
+            let turn_z = if direction { 0 } else { far_z };
+            let anchor_turn = BlockPos::new(0, 0, turn_z);
+            self.turn.get_block(pos - anchor_turn)
+        // in joints
+        } else {
+            let width = self.turn.width();
+            let anchor_joints = BlockPos::new(i32::try_from(width).unwrap() - 3, 0, 1);
+            self.joints.get_block(pos - anchor_joints)
+        }
+    }
+
+    fn size(&self) -> BlockSize {
+        // The depth is uniform even when one edge layer is empty, so rows in a
+        // compact line stack at the same pitch.
+        let size_z = u32::try_from(self.columns).unwrap() * 2;
+        BlockSize::new(self.turn.width(), 3, size_z)
+    }
+
+    /// The union of the turn's and the joints' palettes.
+    fn block_palette(&self, out: &mut HashSet<BlockState>) {
+        self.turn.block_palette(out);
+        self.joints.block_palette(out);
+    }
+}
+
+// Data: Turn
 //
 // ++++++++++++============++++++++++++============++++++++++++============
 
@@ -162,6 +199,8 @@ enum Turn {
         stem: RedStoneTick,
         /// Notes played on the cap.
         cap: [Option<Tone>; 2],
+        /// Which way this turn faces.
+        south_bound: bool,
     },
     /// Bare wire riding upward and one note on the cap.
     Node {
@@ -171,17 +210,20 @@ enum Turn {
         stem: RedStoneTick,
         /// Note played on the cap.
         cap: Option<Tone>,
+        /// Which way this turn faces.
+        south_bound: bool,
     },
 }
 
 impl Turn {
-    /// Draws the next turn from `events`, carrying `state` across, or returns
+    /// Reads the next turn from `events`, carrying `state` across, or returns
     /// `None` when the stream has no notes left.
     fn next<I: Iterator<Item = (RedStoneTick, T)>, T: Into<Tone>>(
         events: &mut Events<I>,
         state: &mut State,
         repeater_coarse: Option<NonZero<RedStoneTick>>,
         closing: bool,
+        south_bound: bool,
     ) -> Option<Self> {
         // conditions
         let coarse = repeater_coarse.map_or(RedStoneTick::MAX, NonZero::get);
@@ -189,13 +231,14 @@ impl Turn {
         let stem = pend_wait.min(coarse.min(4));
         let feeds = closing && (pend_wait > stem || pend_count > 2 || events.has_next_group());
         let terminal = !feeds && (pend_wait > 0 || pend_count <= 2);
+        let raised = state.raised;
         // consume
         events.take_waits(stem);
         let turn = match (terminal, pend_wait > stem) {
-            (true, true) => Self::sink(stem, [None; 2], state.raised),
-            (true, false) => Self::sink(stem, events.take_notes(pend_count), state.raised),
-            (false, true) => Self::node(stem, None, state.raised),
-            (false, false) => Self::node(stem, Some(events.take_note()), state.raised),
+            (true, true) => Self::sink(stem, [None; 2], raised, south_bound),
+            (true, false) => Self::sink(stem, events.take_notes(pend_count), raised, south_bound),
+            (false, true) => Self::node(stem, None, raised, south_bound),
+            (false, false) => Self::node(stem, Some(events.take_note()), raised, south_bound),
         };
         // set state
         state.terminal = matches!(turn, Self::Sink { .. });
@@ -205,13 +248,30 @@ impl Turn {
     }
 
     /// A turn sinking two notes into the row's chain.
-    fn sink(stem: RedStoneTick, cap: [Option<Tone>; 2], raised: bool) -> Self {
-        Self::Sink { stem, cap, raised }
+    fn sink(stem: RedStoneTick, cap: [Option<Tone>; 2], raised: bool, south_bound: bool) -> Self {
+        Self::Sink {
+            stem,
+            cap,
+            raised,
+            south_bound,
+        }
     }
 
     /// A turn riding the wire into the next row.
-    fn node(stem: RedStoneTick, cap: Option<Tone>, raised: bool) -> Self {
-        Self::Node { stem, cap, raised }
+    fn node(stem: RedStoneTick, cap: Option<Tone>, raised: bool, south_bound: bool) -> Self {
+        Self::Node {
+            stem,
+            cap,
+            raised,
+            south_bound,
+        }
+    }
+
+    /// Which way this turn faces.
+    fn south_bound(&self) -> bool {
+        match *self {
+            Self::Sink { south_bound, .. } | Self::Node { south_bound, .. } => south_bound,
+        }
     }
 
     /// Ticks the stem delays.
@@ -227,22 +287,54 @@ impl Turn {
             Self::Sink { raised, .. } | Self::Node { raised, .. } => raised,
         }
     }
+}
+
+// Template: TurnTemplate
+//
+// ++++++++++++============++++++++++++============++++++++++++============
+
+/// A turn drawn at a known width; the only layout form of [`Turn`].
+struct TurnTemplate {
+    /// The turn's width-independent data.
+    turn: Turn,
+    /// The final width it is drawn at.
+    width: u32,
+}
+
+impl TurnTemplate {
+    /// Wraps `turn` at `width`.
+    fn new(turn: Turn, width: u32) -> Self {
+        debug_assert!(width >= 3, "width '{width}' is below the minimum width");
+        Self { turn, width }
+    }
+
+    /// The final width this turn is drawn at.
+    fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Which way this turn faces.
+    fn south_bound(&self) -> bool {
+        self.turn.south_bound()
+    }
 
     /// The wire a turn rides at `local_x`: its cap climbs onto the wire at the
     /// inside end, while the outside end meets the previous row flat or lifted
-    /// as that row's output demands.
-    fn wire(&self, local_x: u32, (width, south_bound): (u32, bool)) -> BlockState {
+    /// as that row's output demands. At width 3 the one stem column carries both
+    /// ends.
+    fn wire(&self, local_x: u32) -> BlockState {
         use WireConn::*;
-        let is_node = matches!(self, Self::Node { .. });
+        let is_node = matches!(self.turn, Turn::Node { .. });
         let inside = if is_node { Up } else { Side };
-        let outside = if self.raised() { Up } else { Side };
-        let west_end = width - 1;
-        let (west, east, forward) = match local_x {
-            2 => (Side, inside, Idle),
-            x if x == west_end => (Idle, Side, outside),
+        let outside = if self.turn.raised() { Up } else { Side };
+        let west_end = self.width - 1;
+        let (west, east, forward) = match (local_x, local_x == west_end) {
+            (2, true) => (Idle, inside, outside),
+            (2, false) => (Side, inside, Idle),
+            (_, true) => (Idle, Side, outside),
             _ => (Side, Side, Idle),
         };
-        let (north, south) = match south_bound {
+        let (north, south) = match self.turn.south_bound() {
             true => (Idle, forward),
             false => (forward, Idle),
         };
@@ -251,9 +343,9 @@ impl Turn {
 
     /// The raised wire of a node cap: it meets the turn's own wire on the west
     /// and the row's first joint on the inside.
-    fn node_wire(south_bound: bool) -> BlockState {
+    fn node_wire(&self) -> BlockState {
         use WireConn::*;
-        let (north, south) = match south_bound {
+        let (north, south) = match self.turn.south_bound() {
             true => (Idle, Side),
             false => (Side, Idle),
         };
@@ -261,21 +353,16 @@ impl Turn {
     }
 }
 
-impl Layout<(u32, bool)> for Turn {
-    fn block_at_with(
-        &self,
-        pos: BlockPos,
-        ctx @ (width, south_bound): (u32, bool),
-    ) -> Option<BlockState> {
-        debug_assert!(width >= 3, "width '{width}' is below the minimum width");
+impl Layout for TurnTemplate {
+    fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
         use self::{Facing::*, Turn::*};
-        let local_x = width - 1 - u32::try_from(pos.x).unwrap();
+        let local_x = self.width - 1 - u32::try_from(pos.x).unwrap();
         let repeater = |delay: RedStoneTick| repeater(delay.to_string(), East, false, false);
 
         let stem = || match (local_x, pos.y) {
             (2.., 0) => Some(chain_block()),
-            (2, 1) if self.stem() > 0 => Some(repeater(self.stem())),
-            (2.., 1) => Some(self.wire(local_x, ctx)),
+            (2, 1) if self.turn.stem() > 0 => Some(repeater(self.turn.stem())),
+            (2.., 1) => Some(self.wire(local_x)),
             _ => None,
         };
         let sink = |cap: [Option<Tone>; 2]| match (local_x, pos.y) {
@@ -287,44 +374,39 @@ impl Layout<(u32, bool)> for Turn {
         };
         let node = |cap: Option<Tone>| match (local_x, pos.y) {
             (1, 0 | 1) => Some(chain_block()),
-            (1, 2) => Some(Self::node_wire(south_bound)),
+            (1, 2) => Some(self.node_wire()),
             (0, 0) => Some(inst_block(cap, || BlockState::AIR)),
             (0, 1) => Some(note_block(cap, || BlockState::AIR)),
             _ => None,
         };
-        match (local_x, *self) {
+        match (local_x, self.turn) {
             (2.., _) => stem(),
             (0 | 1, Sink { cap, .. }) => sink(cap),
             (0 | 1, Node { cap, .. }) => node(cap),
         }
     }
 
-    fn size_with(&self, (width, _south_bound): (u32, bool)) -> BlockSize {
-        BlockSize::new(width, 3, 1)
+    fn size(&self) -> BlockSize {
+        BlockSize::new(self.width, 3, 1)
     }
 
     /// The blocks a turn can draw: its stem repeater, the wire it rides on, and
     /// one note and instrument block per stored tone.
-    fn block_palette_with(
-        &self,
-        out: &mut HashSet<BlockState>,
-        ctx @ (width, south_bound): (u32, bool),
-    ) {
+    fn block_palette(&self, out: &mut HashSet<BlockState>) {
         use Facing::East;
-        // let (width, south_bound) = ctx;
         out.insert(chain_block());
-        for local_x in 2..=width - 1 {
-            out.insert(self.wire(local_x, ctx));
+        for local_x in 2..=self.width - 1 {
+            out.insert(self.wire(local_x));
         }
-        if matches!(self, Self::Node { .. }) {
-            out.insert(Self::node_wire(south_bound));
+        if matches!(self.turn, Turn::Node { .. }) {
+            out.insert(self.node_wire());
         }
-        if self.stem() > 0 {
-            out.insert(repeater(self.stem().to_string(), East, false, false));
+        if self.turn.stem() > 0 {
+            out.insert(repeater(self.turn.stem().to_string(), East, false, false));
         }
-        let caps: &[Option<Tone>] = match self {
-            Self::Sink { cap, .. } => cap,
-            Self::Node { cap, .. } => std::slice::from_ref(cap),
+        let caps: &[Option<Tone>] = match &self.turn {
+            Turn::Sink { cap, .. } => cap,
+            Turn::Node { cap, .. } => std::slice::from_ref(cap),
         };
         for tone in caps.iter().flatten() {
             out.insert(note_block(Some(tone), || BlockState::AIR));

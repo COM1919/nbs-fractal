@@ -1,7 +1,7 @@
 //! Placement of panning and volume in the Torrent layout.
 
 use nbs_fractal::BlockPos;
-use nbs_fractal::layout::{LayoutExt, torrent::TorrentLayout};
+use nbs_fractal::layout::{Layout, torrent::TorrentLayout};
 use rsnbs::note::{Instrument, Key, Note, Tone};
 use rsnbs::types::{Panning, Volume};
 
@@ -25,22 +25,18 @@ const AXIS: i32 = 49;
 const AXIS_Y: i32 = 46;
 
 /// Every note block in `layout`, ordered by ascending z.
-fn placed(layout: &impl LayoutExt) -> Vec<BlockPos> {
+fn placed(layout: &impl Layout) -> Vec<BlockPos> {
     let size = layout.size();
     let mut found = Vec::new();
-    for z in 0..size.z {
-        for y in 0..size.y {
-            for x in 0..size.x {
-                let pos = BlockPos::new(x as i32, y as i32, z as i32);
-                let hit = layout
-                    .get_block(pos)
-                    .is_some_and(|b| b.name == "minecraft:note_block");
-                if hit {
-                    found.push(pos);
-                }
-            }
+    for pos in size.cartesian_positions() {
+        let hit = layout
+            .get_block(pos)
+            .is_some_and(|b| b.name == "minecraft:note_block");
+        if hit {
+            found.push(pos);
         }
     }
+    found.sort_unstable_by_key(|pos| pos.z);
     found
 }
 

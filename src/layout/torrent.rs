@@ -3,14 +3,17 @@
 use super::Layout;
 use super::base::{signed, size_of};
 use super::blocks::{Facing, WireConn, chain_block, inst_block, note_block, repeater, wire_state};
-use super::compose::{EvenlyArranged, Overlaid};
+use super::compose::{EvenlyArrangedCombinator, OverlaidCombinator};
 use crate::{BlockPos, BlockSize, BlockState, playable};
-use litematica::model::document::Document;
-use litematica::task::decompress::gzip_with_limit;
+use litematica::{model::document::Document, task::decompress::gzip_with_limit};
 use rsnbs::note::{Note, Tone};
 use rsnbs::types::TimeAnchor;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::{iter, sync::LazyLock};
+use std::iter;
+use std::sync::{Arc, LazyLock};
+
+/// The track centres a slice is read against.
+type Tracks = Vec<(i32, i32)>;
 
 // Layout: TorrentLayout
 //
@@ -25,9 +28,7 @@ use std::{iter, sync::LazyLock};
 /// A tunnel of slices with pan and volume: whole slices laid tick by tick, read
 /// from one fixed viewpoint, so a voice lands where it is heard.
 pub struct TorrentLayout {
-    /// The effective track centres every slice is read against.
-    tracks: Vec<(i32, i32)>,
-    inner: Overlaid<Linkage, EvenlyArranged<Template>>,
+    inner: OverlaidCombinator<LinkageTemplate, EvenlyArrangedCombinator<Template>>,
 }
 
 impl TorrentLayout {
@@ -91,49 +92,53 @@ impl TorrentLayout {
     /// startup in front, and steps the slices evenly two deep behind it. Tracks
     /// are axis-relative, as `DEFAULT_TRACKS` and `--track` give them; with
     /// `omit_empty`, a track that never sounds is dropped.
-    pub fn new<Trk, A, T, Tracks>(notes: Trk, tracks: Tracks, omit_empty: bool) -> Self
+    pub fn new<Trk, A, T, Trks>(notes: Trk, tracks: Trks, omit_empty: bool) -> Self
     where
         Trk: IntoIterator<Item = (A, T)>,
         A: TimeAnchor,
         T: Into<Note>,
-        Tracks: IntoIterator<Item = (i32, i32)>,
+        Trks: IntoIterator<Item = (i32, i32)>,
     {
+        let tracks: Vec<(i32, i32)> = tracks.into_iter().map(Self::absolute).collect();
         let (tracks, slices) = Self::fill(notes, tracks, omit_empty);
-        let linkage = Linkage::new();
-        let linkage_size = signed(linkage.size_with(&tracks[..]));
+        let tracks: Arc<Tracks> = Arc::new(tracks);
+        let linkage = LinkageTemplate::new();
+        let linkage_size = signed(linkage.size());
         let anchor = BlockPos::new(0, 0, linkage_size.z - 1);
-        let slices = slices.into_iter().map(|slots| Template { slots });
-        let slices = EvenlyArranged::new(slices, BlockPos::new(0, 0, 2), &tracks[..]);
-        let slices_size = signed(slices.size_with(&tracks[..]));
-        let span = linkage_size.max(slices_size);
-        let size = BlockPos::new(span.x, span.y, anchor.z + slices_size.z);
-        let inner = Overlaid::new(
+        let slices = slices.into_iter().map(|slots| {
+            let tracks = Arc::clone(&tracks);
+            Template { slots, tracks }
+        });
+        let slices = EvenlyArrangedCombinator::new(slices, BlockPos::new(0, 0, 2));
+        let slices_size = signed(slices.size());
+
+        let span = linkage_size.max(signed(Template::SIZE));
+        let root = BlockPos::new(span.x, span.y, anchor.z + slices_size.z);
+        let slices_anchor = BlockPos::new(0, 0, anchor.z);
+        let inner = OverlaidCombinator::new(
             BlockPos::ORIGIN,
             linkage,
-            anchor,
+            slices_anchor,
             slices,
-            size_of(size),
-            &tracks[..],
+            size_of(root),
         );
-        Self { tracks, inner }
+        Self { inner }
     }
 
-    /// Fills the effective tracks and one voice map per tick, routing every voice
-    /// to the free slot that hears it nearest. Tracks are axis-relative, as
-    /// `DEFAULT_TRACKS` and `--track` give them, and come back sorted so the
-    /// layout can look them up by key.
-    fn fill<Trk, A, T, Tracks>(
+    /// Fills the sounding tracks and one voice map per tick from absolute track
+    /// centres, routing every voice to the free slot that hears it nearest. With
+    /// `omit_empty`, a track that never sounds is dropped; the rest come back
+    /// sorted so the layout can look them up by key.
+    fn fill<Trk, A, T>(
         notes: Trk,
-        tracks: Tracks,
+        mut tracks: Vec<(i32, i32)>,
         omit_empty: bool,
     ) -> (Vec<(i32, i32)>, Vec<BTreeMap<(i32, i32, i32), Tone>>)
     where
         Trk: IntoIterator<Item = (A, T)>,
         A: TimeAnchor,
         T: Into<Note>,
-        Tracks: IntoIterator<Item = (i32, i32)>,
     {
-        let mut tracks: Vec<(i32, i32)> = tracks.into_iter().map(Self::absolute).collect();
         let slots = Self::slots(&tracks);
         let mut notes = notes
             .into_iter()
@@ -222,24 +227,23 @@ impl TorrentLayout {
     }
 }
 
-impl Layout<()> for TorrentLayout {
-    /// Reads the inner tunnel against the tracks this layout holds.
-    fn block_at_with(&self, pos: BlockPos, _ctx: ()) -> Option<BlockState> {
-        self.inner.block_at_with(pos, &self.tracks[..])
+impl Layout for TorrentLayout {
+    fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
+        self.inner.block_at(pos)
     }
 
-    fn size_with(&self, _ctx: ()) -> BlockSize {
-        self.inner.size_with(&self.tracks[..])
+    fn size(&self) -> BlockSize {
+        self.inner.size()
     }
 
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _ctx: ()) {
-        self.inner.block_palette_with(out, &self.tracks[..])
+    fn block_palette(&self, out: &mut HashSet<BlockState>) {
+        self.inner.block_palette(out)
     }
 }
 
-// Templates: Template & Linkage
+// Templates: Template & LinkageTemplate
 //
-// Linkage is the fixed front that sets every track running together; Template
+// LinkageTemplate is the fixed front that sets every track running together; Template
 // is one slice of the tunnel, rendering the voices the reel filed for its tick.
 // Every slot is heard at a panning and volume, so a voice lands on the slot
 // that hears it nearest.
@@ -257,14 +261,14 @@ const LINKAGE_BYTES: &[u8] = include_bytes!("torrent_linkage.litematic");
 /// borrowing [`Document`] outlives the call that loads it without any leak;
 /// every later read is a compact random access into the packed palette
 /// identifiers.
-struct Linkage(Document<'static>);
+struct LinkageTemplate(Document<'static>);
 
-/// The built-in projection's decompressed NBT, shared by every [`Linkage`].
+/// The built-in projection's decompressed NBT, shared by every [`LinkageTemplate`].
 static LINKAGE_NBT: LazyLock<Vec<u8>> = LazyLock::new(|| {
-    gzip_with_limit(LINKAGE_BYTES, Linkage::LIMIT).expect("built-in linkage is valid")
+    gzip_with_limit(LINKAGE_BYTES, LinkageTemplate::LIMIT).expect("built-in linkage is valid")
 });
 
-impl Linkage {
+impl LinkageTemplate {
     /// Caps the decompressed size of the built-in projection.
     const LIMIT: u64 = 64 * 1024 * 1024;
 
@@ -274,37 +278,49 @@ impl Linkage {
     }
 }
 
-impl<Ctx: Copy> Layout<Ctx> for Linkage {
-    fn block_at_with(&self, pos: BlockPos, _ctx: Ctx) -> Option<BlockState> {
+impl Layout for LinkageTemplate {
+    fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
         self.0.regions[0].state_at(pos).cloned()
     }
 
-    fn size_with(&self, _ctx: Ctx) -> BlockSize {
+    fn size(&self) -> BlockSize {
         self.0.regions[0].size()
     }
 
     /// The embedded projection's own palette, read straight back out.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _ctx: Ctx) {
+    fn block_palette(&self, out: &mut HashSet<BlockState>) {
         out.extend(self.0.regions[0].palette().states().iter().cloned());
     }
 }
 
 /// One slice of the tunnel: the voices it carries, keyed by
-/// `(track_x, track_y, local_x)`, read against the tracks its context holds.
+/// `(track_x, track_y, local_x)`, read against the track table it owns. Its box
+/// is the fixed auditory field, so every slice stays aligned even when silent
+/// tracks are dropped.
 struct Template {
     slots: BTreeMap<(i32, i32, i32), Tone>,
+    /// The effective track centres every slice is read against.
+    tracks: Arc<Tracks>,
 }
 
-impl<'a> Layout<&'a [(i32, i32)]> for Template {
-    fn block_at_with(&self, pos: BlockPos, tracks: &[(i32, i32)]) -> Option<BlockState> {
-        // The track holding this position, by binary search: within `±1` in x and
-        // `[-2, 0]` in y, and centres four apart, so one x column is the only one.
+impl Template {
+    /// The slice's fixed auditory field: 99 across, 71 up, two deep.
+    const SIZE: BlockSize = BlockSize::new(99, 71, 2);
+}
+
+impl Layout for Template {
+    fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
+        let tracks = &self.tracks[..];
+        // The nearest track whose cell covers this position: within `±1` in x and
+        // `[-2, 0]` in y. The table need not be evenly spaced, so choose the
+        // closest candidate rather than assuming one x column is the only one.
         let lo = tracks.partition_point(|&(tx, _)| tx < pos.x - 1);
         let hi = tracks.partition_point(|&(tx, _)| tx <= pos.x + 1);
-        let col = &tracks[lo..hi];
-        let at = col.partition_point(|&(_, ty)| ty < pos.y);
-        let near = col[at..].first().filter(|&&(_, ty)| ty <= pos.y + 2);
-        let Some(&(tx, ty)) = near else { return None };
+        let near = tracks[lo..hi]
+            .iter()
+            .filter(|&&(_, ty)| ty >= pos.y && ty <= pos.y + 2)
+            .min_by_key(|&&(tx, ty)| (pos.x - tx).abs() + (pos.y - ty).abs());
+        let &(tx, ty) = near?;
         let (lx, ly) = (pos.x - tx, pos.y - ty);
 
         // z = 0: the drive row, one repeater on each track's centre.
@@ -341,13 +357,13 @@ impl<'a> Layout<&'a [(i32, i32)]> for Template {
         }
     }
 
-    fn size_with(&self, _tracks: &[(i32, i32)]) -> BlockSize {
-        BlockSize::new(99, 71, 2)
+    fn size(&self) -> BlockSize {
+        Self::SIZE
     }
 
     /// The blocks a slice can draw: the fixed circuit row plus one note and one
     /// instrument block per stored voice.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _tracks: &[(i32, i32)]) {
+    fn block_palette(&self, out: &mut HashSet<BlockState>) {
         use WireConn::*;
         out.extend([
             drive_repeater(),

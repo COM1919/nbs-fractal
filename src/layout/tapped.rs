@@ -3,39 +3,35 @@
 use super::base::{signed, size_of};
 use super::blocks::{Facing, ToneBlocks, WireConn, chain_block, observer};
 use super::blocks::{redstone_torch, repeater, wire_state};
-use super::compact::Row;
-use super::compose::{
-    Arranged, EdgeArranged, EvenlyArranged, Reverse, Sequence, Sequenced, WithFloor,
-};
-use super::tap::Tap;
-use super::{Axis, Layout, LayoutExt};
+use super::compact::{Row, RowLayout};
+use super::compose::{ClippedCombinator, EvenlyArrangedCombinator, ReverseCombinator};
+use super::compose::{Sequence, SequencedCombinator, WithFloorCombinator};
+use super::tap::TapTemplate;
+use super::{Axis, Layout};
 use crate::{BlockPos, BlockSize, BlockState, RedStoneTick, analysis::BoundedTec};
 use rsnbs::note::{Instrument, Key, Tone};
-use std::collections::HashSet;
-use std::num::NonZero;
+use std::{collections::HashSet, num::NonZero};
 
 // TappedLayout
 //
 // ++++++++++++============++++++++++++============++++++++++++============
 
-/// A direct descriptive structure for the translation equivalence class design:
-/// a tapped delay line controls the repetition pattern, using the Compact layout
-/// as its playing unit.
+/// A tapped delay line driving one compact playing line per TEC layer.
 pub struct TappedLayout {
-    /// The delay line section
-    control: EdgeArranged<TapLine>,
-    /// The playing section
-    playing: Arranged<WithFloor<SpreadLine>>,
-    /// The volume of the delay line section
+    /// The delay line section.
+    control: ReverseCombinator<EvenlyArrangedCombinator<ReverseCombinator<TapLineLayout>>>,
+    /// The playing section.
+    playing: EvenlyArrangedCombinator<WithFloorCombinator<SpreadLineLayout>>,
+    /// Extent of the delay line section.
     control_size: BlockPos,
-    /// The volume of the playing section
+    /// Extent of the playing section.
     playing_size: BlockPos,
-    /// The overall volume
+    /// Extent of the whole layout.
     size: BlockSize,
 }
 
 impl TappedLayout {
-    /// Builds the composite layout from bounded TEC data.
+    /// Builds the composite layout; panics if a TEC scatter gap is below 4 rt.
     ///
     /// Each TEC's offsets drive the tapped delay line (control unit); its bounded
     /// kernel drives the playing unit. With `balanced`, the playing lines spread
@@ -48,18 +44,26 @@ impl TappedLayout {
         wrap_length: Option<NonZero<usize>>,
         gap: u32,
         max_gain: Option<u32>,
-        full: bool,
+        full_floor: bool,
         balanced: bool,
     ) -> Self {
-        let mut tecs = tecs.into_iter().peekable();
-        let mut layout_taps: Vec<TapLine> = Default::default();
-        let mut layout_lines: Vec<Vec<Row>> = Default::default();
+        // empty TECs contribute no layer
+        let mut tecs = tecs
+            .into_iter()
+            .filter(|tec| !tec.kernel.is_empty())
+            .peekable();
+        let mut layers: Vec<Layer> = Default::default();
         let mut current_layer = 0u32;
 
-        // kernel -> [(tap lines, compact rows)]
+        // kernel -> one layer per TEC, its control line paired with its rows
         while let Some(tec) = tecs.next() {
             let tec = tec.into_inner();
-            let repeater_coarse = tec.min_gap().and_then(|gap| NonZero::new(gap / 2));
+            let gap = tec.min_gap();
+            assert!(
+                gap.is_none_or(|gap| gap >= 4),
+                "tapped layout needs scatter gaps of at least 4 rt, got {gap:?}"
+            );
+            let repeater_coarse = gap.and_then(|gap| NonZero::new(gap / 2));
             let notes = tec
                 .kernel
                 .into_notes()
@@ -70,31 +74,41 @@ impl TappedLayout {
 
             // the bottom line carries the switch
             let switch = tecs.peek().is_none();
-            layout_taps.push(TapLine::new(tec.scatter, repeater_coarse, switch, max_gain));
-            layout_lines.push(rows);
+            let tap = TapLineLayout::new(tec.scatter, switch, max_gain);
+            layers.push(Layer { tap, rows });
             current_layer += 1;
         }
 
         // rows -> spread lines, aligned across the longest line
-        let longest = layout_lines.iter().map(Vec::len).max().unwrap_or(0);
-        let mut layout_compacts: Vec<WithFloor<SpreadLine>> = layout_lines
-            .into_iter()
-            .map(|rows| {
-                let most = match balanced {
-                    true => longest,
-                    false => rows.len(),
-                };
-                WithFloor::new(SpreadLine::new(rows, most, gap), full)
-            })
-            .collect();
+        let longest = layers
+            .iter()
+            .map(|layer| layer.rows.len())
+            .max()
+            .unwrap_or(0);
 
         // signal propagates upward, so lower layers need more delay
-        layout_taps.reverse();
-        layout_compacts.reverse();
+        layers.reverse();
+        let (layout_taps, layout_compacts): (Vec<_>, Vec<_>) = layers
+            .into_iter()
+            .map(|layer| {
+                let rows = layer.rows.len();
+                let max_rows = if balanced { longest } else { rows };
+                let playing = SpreadLineLayout::new(layer.rows, max_rows, gap);
+                let playing = WithFloorCombinator::new(playing, full_floor);
+                (layer.tap, playing)
+            })
+            .unzip();
 
         // arrange both sides
-        let control = EdgeArranged::new(layout_taps, Axis::Elevation, 0, Axis::Easting.unit(), ());
-        let playing = Arranged::new(layout_compacts, Axis::Elevation, 0, ());
+        let east = Axis::Easting.unit();
+        let taps = layout_taps.into_iter();
+        let taps = taps.map(|tap| ReverseCombinator::new(tap, east));
+        // every tap line is 4 blocks tall
+        let pitch = BlockPos::new(0, TapLineLayout::HEIGHT as i32, 0);
+        let taps = EvenlyArrangedCombinator::new(taps, pitch);
+        let control = ReverseCombinator::new(taps, east);
+        // every playing line is 4 tall: three row layers plus its floor
+        let playing = EvenlyArrangedCombinator::new(layout_compacts, BlockPos::new(0, 4, 0));
 
         // composite bounding box
         let control_size = signed(control.size());
@@ -115,8 +129,8 @@ impl TappedLayout {
     }
 }
 
-impl Layout<()> for TappedLayout {
-    fn block_at_with(&self, pos: BlockPos, _ctx: ()) -> Option<BlockState> {
+impl Layout for TappedLayout {
+    fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
         let control = self.control_size;
         let side = pos.x < control.x;
 
@@ -128,60 +142,70 @@ impl Layout<()> for TappedLayout {
             true => self.control.block_at(local),
             false => self.playing.block_at(local),
         };
-        (local.y < size.y && local.z < size.z).then(dispatch)?
+        (local.x < size.x && local.y < size.y && local.z < size.z).then(dispatch)?
     }
 
-    fn size_with(&self, _ctx: ()) -> BlockSize {
+    fn size(&self) -> BlockSize {
         self.size
     }
 
     /// The control lines and the playing units together.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _ctx: ()) {
-        self.control.block_palette_with(out, ());
-        self.playing.block_palette_with(out, ());
+    fn block_palette(&self, out: &mut HashSet<BlockState>) {
+        self.control.block_palette(out);
+        self.playing.block_palette(out);
     }
 }
 
-// TapLine
+/// One TEC's contribution: its control line and its playing rows.
+struct Layer {
+    /// The tap line delaying this layer's scatter.
+    tap: TapLineLayout,
+    /// The rows its kernel plays.
+    rows: Vec<Row>,
+}
+
+// TapLineLayout
 //
 // ++++++++++++============++++++++++++============++++++++++++============
 
 /// A single TEC's tapped delay line.
-pub struct TapLine {
-    delays: Reverse<EvenlyArranged<Reverse<Tap>>>,
+pub struct TapLineLayout {
+    delays: ReverseCombinator<EvenlyArrangedCombinator<ReverseCombinator<TapTemplate>>>,
     anchor: BlockPos,
-    switch: bool,
+    has_switch: bool,
     size: BlockSize,
 }
 
-impl TapLine {
+impl TapLineLayout {
+    /// Height of every tap line.
+    const HEIGHT: u32 = 4;
+
     /// Builds a TEC's line of taps, one per gap between its offsets.
     pub fn new<I: IntoIterator<Item = NonZero<RedStoneTick>>>(
-        ticks: I,
-        repeater_coarse: Option<NonZero<RedStoneTick>>,
-        switch: bool,
+        offsets: I,
+        has_switch: bool,
         max_gain: Option<u32>,
     ) -> Self {
-        // ticks -> taps
-        let taps = ticks.into_iter().scan(0, |prev, tick| {
+        // offsets -> taps
+        let taps = offsets.into_iter().scan(0, |prev, tick| {
             let gap = NonZero::new(tick.get() - *prev).expect("a gap is positive");
             *prev = tick.get();
-            Some(Tap::row(gap, repeater_coarse, max_gain))
+            Some(TapTemplate::row(gap, max_gain))
         });
         let taps = taps.flatten();
         // taps -> layouts
-        let taps = taps.map(|tap| Reverse::new(tap, Axis::Easting.unit(), ()));
-        let delays = EvenlyArranged::new(taps, BlockPos::new(0, 0, 2), ());
-        let delays = Reverse::new(delays, Axis::Easting.unit(), ());
+        let taps = taps.map(|tap| ReverseCombinator::new(tap, Axis::Easting.unit()));
+        let delays = EvenlyArrangedCombinator::new(taps, BlockPos::new(0, 0, 2));
+        let delays = ReverseCombinator::new(delays, Axis::Easting.unit());
         // layout
         let inner = delays.size();
-        let width = inner.x.max(if switch { 5 } else { 2 });
-        let size = BlockSize::new(width, 4, inner.z + 1);
+        let width = inner.x.max(if has_switch { 5 } else { 2 });
+        let size = BlockSize::new(width, Self::HEIGHT, inner.z + 1);
         let anchor = BlockPos::new(i32::try_from(width - inner.x).unwrap(), 0, 1);
 
         Self {
             anchor,
-            switch,
+            has_switch,
             size,
             delays,
         }
@@ -192,8 +216,8 @@ impl TapLine {
         let local_easting = signed(self.size).x - pos.x - 1;
         let local_elevation = pos.y;
         let port_wire = || {
-            let switch_south = if self.switch { Idle } else { Side };
-            let switch_west = if self.switch { Side } else { Idle };
+            let switch_south = if self.has_switch { Idle } else { Side };
+            let switch_west = if self.has_switch { Side } else { Idle };
             wire_state(switch_west, Side, Idle, switch_south, "0")
         };
 
@@ -201,12 +225,12 @@ impl TapLine {
             (1, 3) => Some(redstone_torch(Option::None::<&'static str>, true)),
             (0, 1) | (1, 2) => Some(chain_block()),
             (0, 2) => Some(port_wire()),
-            (1..=4, 1) if self.switch => Some(chain_block()),
-            (2, 2) if self.switch => Some(repeater("4", Facing::East, false, false)),
-            (3, 2) if self.switch => Some(observer("west")),
-            (4, 2) if self.switch => Some(Self::switch_button()),
-            (1, 0) if !self.switch => Some(chain_block()),
-            (1, 1) if !self.switch => Some(redstone_torch(Option::None::<&'static str>, false)),
+            (1..=4, 1) if self.has_switch => Some(chain_block()),
+            (2, 2) if self.has_switch => Some(repeater("4", Facing::East, false, false)),
+            (3, 2) if self.has_switch => Some(observer("west")),
+            (4, 2) if self.has_switch => Some(Self::switch_button()),
+            (1, 0) if !self.has_switch => Some(chain_block()),
+            (1, 1) if !self.has_switch => Some(redstone_torch(Option::None::<&'static str>, false)),
             _ => Option::None,
         }
     }
@@ -218,22 +242,22 @@ impl TapLine {
     }
 }
 
-impl Layout<()> for TapLine {
-    fn block_at_with(&self, pos: BlockPos, ctx: ()) -> Option<BlockState> {
+impl Layout for TapLineLayout {
+    fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
         match pos.z == 0 {
             true => self.port(pos),
-            false => self.delays.get_block_with(pos - self.anchor, ctx),
+            false => self.delays.get_block(pos - self.anchor),
         }
     }
 
-    fn size_with(&self, _ctx: ()) -> BlockSize {
+    fn size(&self) -> BlockSize {
         self.size
     }
 
     /// The port's fixed hardware, plus every delay element's palette.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: ()) {
+    fn block_palette(&self, out: &mut HashSet<BlockState>) {
         use WireConn::*;
-        let (switch_west, switch_south) = match self.switch {
+        let (switch_west, switch_south) = match self.has_switch {
             true => (Side, Idle),
             false => (Idle, Side),
         };
@@ -246,95 +270,61 @@ impl Layout<()> for TapLine {
             observer("west"),
             Self::switch_button(),
         ]);
-        self.delays.block_palette_with(out, ctx);
+        self.delays.block_palette(out);
     }
 }
 
-// SpreadLine
+// SpreadLineLayout
 //
 // ++++++++++++============++++++++++++============++++++++++++============
 
 /// One track's rows spread across the span the longest track covers.
 ///
-/// Every row keeps its own width, shared out evenly and rounded, so the first
-/// and last rows stay flush with the longest track instead of drifting by
-/// rounding. A row's width follows from its slot, so none is carried along.
-pub struct SpreadLine {
-    /// The rows on their lattice, placed and addressed by [`Spread`].
-    rows: Sequenced<Slot, Spread>,
-    /// The lattice every row measures itself against.
-    spread: Spread,
-    /// The line's box, the lead of its first row cut away.
-    size: BlockSize,
+/// Rows share one lattice, so the first and last stay flush with the longest
+/// track instead of drifting by rounding.
+pub struct SpreadLineLayout {
+    /// The rows on their lattice, the first row's lead clipped away.
+    rows: ClippedCombinator<SequencedCombinator<RowLayout, Spread>>,
 }
 
-impl SpreadLine {
-    /// Spreads `rows` over the span `most` rows cover at `gap` blocks each, a
-    /// line of `most` rows keeping the base width `4 + gap`.
-    pub fn new(rows: Vec<Row>, most: usize, gap: u32) -> Self {
-        let empty = rows.is_empty();
-        let span =
-            i32::try_from(most.saturating_sub(1)).unwrap() * (i32::try_from(gap).unwrap() + 2);
+impl SpreadLineLayout {
+    /// Spreads `rows` over the `max_rows` lattice at `gap`; panics if too many rows.
+    pub fn new(rows: Vec<Row>, max_rows: usize, gap: u32) -> Self {
+        assert!(
+            max_rows >= rows.len(),
+            "spread line max_rows {max_rows} cannot cover {} rows",
+            rows.len()
+        );
+        let step = i32::try_from(gap).unwrap() + 2;
+        let span = i32::try_from(max_rows.saturating_sub(1)).unwrap() * step;
         let spread = Spread {
+            rows: rows.len(),
             gaps: rows.len().saturating_sub(1),
             span,
         };
+        let lead = -spread.anchor(0);
         let slots = rows.into_iter().enumerate().map(|(index, row)| {
             let anchor = BlockPos::new(spread.anchor(index), 0, 0);
-            (anchor, Slot { index, row })
+            (anchor, RowLayout::new(row, spread.width(index)))
         });
-        let rows = Sequenced::new(slots, spread, spread);
-        let mut size = rows.size_with(spread);
-        size.x = match empty {
-            true => 0,
-            false => u32::try_from(span + 3).unwrap(),
-        };
-        Self { rows, spread, size }
+        let rows = SequencedCombinator::new(slots, spread);
+        let rows = ClippedCombinator::new(rows, BlockPos::new(lead, 0, 0));
+        Self { rows }
     }
 }
 
-impl Layout<()> for SpreadLine {
-    fn block_at_with(&self, pos: BlockPos, _ctx: ()) -> Option<BlockState> {
-        // the first row leads in by a turn the box cuts away
-        let lead = -self.spread.anchor(0);
-        self.rows
-            .block_at_with(pos + BlockPos::new(lead, 0, 0), self.spread)
+impl Layout for SpreadLineLayout {
+    fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
+        self.rows.block_at(pos)
     }
 
-    fn size_with(&self, _ctx: ()) -> BlockSize {
-        self.size
+    fn size(&self) -> BlockSize {
+        self.rows.size()
     }
 
-    /// Every row's palette, each read at its own width.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _ctx: ()) {
-        self.rows.block_palette_with(out, self.spread);
-    }
-}
-
-// Slot
-//
-// ++++++++++++============++++++++++++============++++++++++++============
-
-/// One row of a spread line with the slot it takes, so its width is read from
-/// the lattice rather than carried along.
-struct Slot {
-    /// Which slot of the line the row takes.
-    index: usize,
-    /// The row itself.
-    row: Row,
-}
-
-impl Layout<Spread> for Slot {
-    fn block_at_with(&self, pos: BlockPos, spread: Spread) -> Option<BlockState> {
-        self.row.get_block_with(pos, spread.width(self.index))
-    }
-
-    fn size_with(&self, spread: Spread) -> BlockSize {
-        self.row.size_with(spread.width(self.index))
-    }
-
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, spread: Spread) {
-        self.row.block_palette_with(out, spread.width(self.index));
+    /// Every row's palette, each at its own width.
+    fn block_palette(&self, out: &mut HashSet<BlockState>) {
+        self.rows.block_palette(out);
     }
 }
 
@@ -342,10 +332,13 @@ impl Layout<Spread> for Slot {
 //
 // ++++++++++++============++++++++++++============++++++++++++============
 
-/// The lattice a spread line sits on: `gaps` steps adding up to `span` columns,
-/// each rounded so neighbours stay within a column of each other.
+/// The lattice a spread line sits on: `rows` rows and `gaps` steps adding up to
+/// `span` columns, each rounded so neighbours stay within a column of each
+/// other. An empty line has no rows and no candidates.
 #[derive(Clone, Copy)]
 struct Spread {
+    /// Rows on the lattice; zero when the line is empty.
+    rows: usize,
     /// Steps between neighbouring rows, one fewer than the rows.
     gaps: usize,
     /// Columns the steps add up to.
@@ -390,17 +383,19 @@ impl Spread {
 }
 
 impl Sequence for Spread {
-    /// The row whose joints have reached `pos`, then the one it took over from.
+    /// The row whose joints have reached `pos`, then the one it took over from;
+    /// none when the line is empty, so no candidate can index a missing row.
     fn candidates(&self, pos: BlockPos) -> impl IntoIterator<Item = usize> {
         let span = i64::from(self.span);
         let gaps = i64::try_from(self.gaps).unwrap();
-        let reached = match span * gaps {
-            0 => 0,
-            _ => ((2 * i64::from(pos.x) - 1) * gaps).div_euclid(2 * span),
+        let reached = match self.rows == 0 || span * gaps == 0 {
+            true => 0,
+            false => ((2 * i64::from(pos.x) - 1) * gaps).div_euclid(2 * span),
         };
-        let ahead = usize::try_from((reached + 1).clamp(0, gaps)).unwrap();
-        let behind = (reached >= 0).then(|| usize::try_from(reached.min(gaps)).unwrap());
-        [Some(ahead), behind.filter(|behind| *behind != ahead)]
+        let empty = self.rows == 0;
+        let ahead = (!empty).then(|| usize::try_from((reached + 1).clamp(0, gaps)).unwrap());
+        let behind = (!empty && reached >= 0).then(|| usize::try_from(reached.min(gaps)).unwrap());
+        [ahead, behind.filter(|behind| Some(*behind) != ahead)]
             .into_iter()
             .flatten()
     }

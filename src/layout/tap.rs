@@ -1,33 +1,33 @@
 //! The tick budget of one tap: how its delay splits between chain and bus.
 
+use super::Layout;
 use super::base::{counts, signed, size_of};
-use super::blocks::{Facing, WireConn, chain_block, repeater};
-use super::blocks::{redstone_torch, wire_state};
-use super::compose::Overlaid;
-use super::{Layout, LayoutExt};
+use super::blocks::{Facing, WireConn, chain_block, redstone_torch, repeater, wire_state};
+use super::compose::OverlaidCombinator;
 use crate::{BlockPos, BlockSize, BlockState, RedStoneTick};
-use std::collections::HashSet;
-use std::num::NonZero;
+use std::{collections::HashSet, num::NonZero};
 
-// Tap
+// TapTemplate
 //
 // ++++++++++++============++++++++++++============++++++++++++============
 
 /// One segment: a chain feeding the bus column east of it.
 ///
 /// A tap therefore carries a group of delay elements, not a single one.
-pub struct Tap {
+pub struct TapTemplate {
     /// The chain and the column, overlaid without overlap.
-    inner: Overlaid<Chain, Bus>,
+    inner: OverlaidCombinator<ChainTemplate, BusTemplate>,
 }
 
-impl Tap {
-    /// The taps consuming `delay`, none over `gain`.
-    pub fn row(
-        delay: NonZero<RedStoneTick>,
-        repeater_coarse: Option<NonZero<RedStoneTick>>,
-        gain: Option<u32>,
-    ) -> impl Iterator<Item = Self> {
+impl TapTemplate {
+    /// Splits `delay` into taps no wider than `max_gain`; panics below 4 rt.
+    pub fn row(delay: NonZero<RedStoneTick>, max_gain: Option<u32>) -> impl Iterator<Item = Self> {
+        assert!(
+            delay.get() >= 4,
+            "a tap carries at least 4 rt, got {}",
+            delay.get()
+        );
+        let gain = max_gain;
         let (terminal_cap, relay_cap) = match gain {
             Some(gain) => (Self::capacity(gain, true), Self::capacity(gain, false)),
             None => (delay.get(), delay.get()),
@@ -38,25 +38,17 @@ impl Tap {
             rem if rem > terminal_cap => {
                 let relay = NonZero::new(relay_cap.min(rem - 4)).expect("a relay is positive");
                 remaining = rem - relay.get();
-                Some(Self::new(relay, repeater_coarse, false))
+                Some(Self::new(relay, false))
             }
             rem => {
                 let terminal = NonZero::new(rem).expect("the terminal tap is positive");
                 remaining = 0;
-                Some(Self::new(terminal, repeater_coarse, true))
+                Some(Self::new(terminal, true))
             }
         })
     }
 
-    fn new(
-        delay: NonZero<RedStoneTick>,
-        repeater_coarse: Option<NonZero<RedStoneTick>>,
-        out: bool,
-    ) -> Self {
-        assert!(
-            repeater_coarse.is_none_or(|c| c.get() >= 4),
-            "coarse < 4 is not supported, adjust the step"
-        );
+    fn new(delay: NonZero<RedStoneTick>, out: bool) -> Self {
         let floor = if out { 4 } else { 5 };
         assert!(
             delay.get() >= floor,
@@ -67,10 +59,10 @@ impl Tap {
         // bus
         let taken = (delay.get() - 3).min(if out { 4 } else { 8 });
         let back = taken.saturating_sub(4).max(u32::from(!out));
-        let bus = Bus::new(taken - back, back);
+        let bus = BusTemplate::new(taken - back, back);
 
         // chain
-        let chain = Chain::new(delay.get() - taken);
+        let chain = ChainTemplate::new(delay.get() - taken);
         let (chain_size, bus_size) = (signed(chain.size()), signed(bus.size()));
         let size = BlockPos::new(
             chain_size.x + bus_size.x,
@@ -78,7 +70,7 @@ impl Tap {
             chain_size.z.max(bus_size.z),
         );
         let anchor = BlockPos::new(chain_size.x, 0, 0);
-        let inner = Overlaid::new(BlockPos::ORIGIN, chain, anchor, bus, size_of(size), ());
+        let inner = OverlaidCombinator::new(BlockPos::ORIGIN, chain, anchor, bus, size_of(size));
         Self { inner }
     }
 
@@ -88,33 +80,33 @@ impl Tap {
     }
 }
 
-impl Layout<()> for Tap {
-    fn block_at_with(&self, pos: BlockPos, ctx: ()) -> Option<BlockState> {
-        self.inner.block_at_with(pos, ctx)
+impl Layout for TapTemplate {
+    fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
+        self.inner.block_at(pos)
     }
 
-    fn size_with(&self, ctx: ()) -> BlockSize {
-        self.inner.size_with(ctx)
+    fn size(&self) -> BlockSize {
+        self.inner.size()
     }
 
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, ctx: ()) {
-        self.inner.block_palette_with(out, ctx)
+    fn block_palette(&self, out: &mut HashSet<BlockState>) {
+        self.inner.block_palette(out)
     }
 }
 
-// Bus
+// BusTemplate
 //
 // ++++++++++++============++++++++++++============++++++++++++============
 
 /// The bus column a segment ends on: one cell, two lanes.
-struct Bus {
+struct BusTemplate {
     /// The lane ahead, `z = 0`: the pulse leaves here, toward the port.
     front: RedStoneTick,
     /// The lane behind, `z = 1`: the chain and the deeper taps feed here.
     back: RedStoneTick,
 }
 
-impl Bus {
+impl BusTemplate {
     /// A column carrying these two lane delays; a lane holds 4 rt.
     fn new(front: RedStoneTick, back: RedStoneTick) -> Self {
         assert!(
@@ -134,8 +126,8 @@ impl Bus {
     }
 }
 
-impl Layout<()> for Bus {
-    fn block_at_with(&self, pos: BlockPos, _ctx: ()) -> Option<BlockState> {
+impl Layout for BusTemplate {
+    fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
         match (pos.z, pos.y) {
             (0, 2) => Some(Self::lane(self.front)),
             (1, 2) => Some(Self::lane(self.back)),
@@ -144,12 +136,12 @@ impl Layout<()> for Bus {
         }
     }
 
-    fn size_with(&self, _ctx: ()) -> BlockSize {
+    fn size(&self) -> BlockSize {
         BlockSize::new(1, 4, 2)
     }
 
     /// Both lane states.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _ctx: ()) {
+    fn block_palette(&self, out: &mut HashSet<BlockState>) {
         out.insert(chain_block());
         for lane in [self.front, self.back] {
             out.insert(Self::lane(lane));
@@ -157,16 +149,16 @@ impl Layout<()> for Bus {
     }
 }
 
-// Chain
+// ChainTemplate
 //
 // ++++++++++++============++++++++++++============++++++++++++============
 
 /// A delay chain carrying exactly its redstone ticks.
-struct Chain {
+struct ChainTemplate {
     delay: RedStoneTick,
 }
 
-impl Chain {
+impl ChainTemplate {
     /// A chain of `delay` ticks, the least being 3.
     fn new(delay: RedStoneTick) -> Self {
         assert!(delay >= 3, "a chain carries at least 3 rt, got {delay}");
@@ -179,8 +171,8 @@ impl Chain {
     }
 }
 
-impl Layout<()> for Chain {
-    fn block_at_with(&self, pos: BlockPos, _ctx: ()) -> Option<BlockState> {
+impl Layout for ChainTemplate {
+    fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
         use WireConn::*;
         let (back, delay) = (self.columns() + 1 - pos.x, self.delay);
         let res = (delay + 6) % 8 + 1;
@@ -205,12 +197,12 @@ impl Layout<()> for Chain {
         }
     }
 
-    fn size_with(&self, _ctx: ()) -> BlockSize {
+    fn size(&self) -> BlockSize {
         counts(self.columns(), 4, 2)
     }
 
     /// Every state the run draws.
-    fn block_palette_with(&self, out: &mut HashSet<BlockState>, _ctx: ()) {
+    fn block_palette(&self, out: &mut HashSet<BlockState>) {
         use Facing::{East, West};
         use WireConn::*;
         let delay = self.delay;

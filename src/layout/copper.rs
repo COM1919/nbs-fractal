@@ -1,23 +1,21 @@
-//! TODO: describe the copper layout.
+//! Copper clock layouts, not yet implemented.
 
 use super::Layout;
-use super::bamboo::Joint;
+use super::bamboo::JointTemplate;
 use super::blocks::{Facing, WireConn, chain_block, redstone_torch, repeater, wire_state};
 use crate::{BlockPos, BlockSize, BlockState, RedStoneTick};
-use rsnbs::note::Tone;
-use rsnbs::types::TimeAnchor;
+use rsnbs::{note::Tone, types::TimeAnchor};
 
 // Layout: CopperLayout
 //
 // ++++++++++++============++++++++++++============++++++++++++============
 
-/// TODO
-pub struct CopperLayout {
-    // TODO: fields
-}
+/// The copper layout is not implemented yet; its constructor and every [`Layout`]
+/// method panic with `todo!()`.
+pub struct CopperLayout {}
 
 impl CopperLayout {
-    /// TODO
+    /// Not implemented yet; panics with `todo!()`.
     pub fn new<A, T>(
         _clk1: impl IntoIterator<Item = (A, T)>,
         _clk2: impl IntoIterator<Item = (A, T)>,
@@ -33,22 +31,22 @@ impl CopperLayout {
     }
 }
 
-impl Layout<()> for CopperLayout {
-    fn block_at_with(&self, _pos: BlockPos, _ctx: ()) -> Option<BlockState> {
+impl Layout for CopperLayout {
+    fn block_at(&self, _pos: BlockPos) -> Option<BlockState> {
         todo!()
     }
 
-    fn size_with(&self, _ctx: ()) -> BlockSize {
+    fn size(&self) -> BlockSize {
         todo!()
     }
 }
 
-// Template: Controller
+// Template: ControllerTemplate
 //
 // ++++++++++++============++++++++++++============++++++++++++============
 
 /// The fixed controller circuit the copper layout runs on.
-pub struct Controller {
+pub struct ControllerTemplate {
     /// Half the clock period in redstone ticks.
     delay: RedStoneTick,
     /// Whether the status link from 2clk to 4clk inverts.
@@ -59,7 +57,7 @@ pub struct Controller {
     lit: [bool; 4],
 }
 
-impl Controller {
+impl ControllerTemplate {
     /// Builds a controller with the given half clock period, choosing whether
     /// the status links into the 4clk and 8clk stages invert.
     pub fn new(delay: RedStoneTick, clk2_inverted: bool, clk4_inverted: bool) -> Self {
@@ -145,8 +143,8 @@ impl Controller {
     }
 }
 
-impl<Ctx: Copy> Layout<Ctx> for Controller {
-    fn block_at_with(&self, pos: BlockPos, _ctx: Ctx) -> Option<BlockState> {
+impl Layout for ControllerTemplate {
+    fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
         let shell = || match pos.x {
             1..=17 => Some(cut_copper()), // block
             _ => None,                    // none(air)
@@ -159,7 +157,7 @@ impl<Ctx: Copy> Layout<Ctx> for Controller {
         }
     }
 
-    fn size_with(&self, _ctx: Ctx) -> BlockSize {
+    fn size(&self) -> BlockSize {
         BlockSize::new(19, 3, 3)
     }
 }
@@ -169,80 +167,93 @@ impl<Ctx: Copy> Layout<Ctx> for Controller {
 // ++++++++++++============++++++++++++============++++++++++++============
 
 /// The head of a 1clk track, tapping the raw clock through a repeater.
-pub struct ClkHead {
+pub struct ClkHeadTemplate {
     /// The first cell: its notes, a repeater holding them back, or nothing.
-    start: Option<Joint>,
+    start: Option<JointTemplate>,
 }
 
-impl ClkHead {
-    /// Builds a head carrying `start`.
-    pub fn new(start: Option<Joint>) -> Self {
+impl ClkHeadTemplate {
+    /// Builds a head carrying `start`, which must face south-bound.
+    pub fn new(start: Option<JointTemplate>) -> Self {
+        assert!(
+            start.as_ref().is_none_or(JointTemplate::south_bound),
+            "a clock head needs a south-bound start"
+        );
         Self { start }
     }
 }
 
-impl Layout<()> for ClkHead {
-    fn block_at_with(&self, pos: BlockPos, _ctx: ()) -> Option<BlockState> {
+impl Layout for ClkHeadTemplate {
+    fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
         match (pos.z, pos.y, pos.x) {
             (0, 0, 1) => Some(chain_block()),
             // A held note lengthens the tap instead of playing.
             (0, 1, 1) => {
-                let tick = self.start.as_ref().map_or(0, Joint::stem).max(1);
+                let tick = self.start.as_ref().map_or(0, JointTemplate::stem).max(1);
                 Some(repeater(tick.to_string(), Facing::South, false, false))
             }
-            _ => self.start.as_ref()?.block_at_with(pos, true),
+            _ => self.start.as_ref()?.block_at(pos),
         }
     }
 
-    fn size_with(&self, _ctx: ()) -> BlockSize {
-        BlockSize::new(3, 2, 2)
+    fn size(&self) -> BlockSize {
+        BlockSize::new(3, 3, 2)
     }
 }
 
 /// The head of a 2clk or 4clk track, tapping a bulb's output through a
 /// comparator.
-pub struct BulbHead {
+pub struct BulbHeadTemplate {
     /// The first cell: its notes, a repeater holding them back, or nothing.
-    start: Option<Joint>,
+    start: Option<JointTemplate>,
 }
 
-impl BulbHead {
-    /// Builds a head carrying `start`.
-    pub fn new(start: Option<Joint>) -> Self {
+impl BulbHeadTemplate {
+    /// Builds a head carrying `start`, which must face south-bound.
+    pub fn new(start: Option<JointTemplate>) -> Self {
+        assert!(
+            start.as_ref().is_none_or(JointTemplate::south_bound),
+            "a bulb head needs a south-bound start"
+        );
         Self { start }
     }
 }
 
-impl Layout<()> for BulbHead {
-    fn block_at_with(&self, pos: BlockPos, _ctx: ()) -> Option<BlockState> {
+impl Layout for BulbHeadTemplate {
+    fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
         match (pos.z, pos.y, pos.x) {
             (0, 0, 1) => Some(chain_block()),
             (0, 1, 1) => Some(comparator(Facing::North, false)),
-            _ => self.start.as_ref()?.block_at_with(pos, true),
+            _ => self.start.as_ref()?.block_at(pos),
         }
     }
 
-    fn size_with(&self, _ctx: ()) -> BlockSize {
-        BlockSize::new(3, 2, 2)
+    fn size(&self) -> BlockSize {
+        BlockSize::new(3, 3, 2)
     }
 }
 
 /// The joined head of the two 8clk tracks, tapping two bulbs and inverting one
 /// into the other.
-pub struct SynthHead {
+pub struct SynthHeadTemplate {
     /// The two halves' first cells, west to east.
-    halves: [Joint; 2],
+    halves: [JointTemplate; 2],
 }
 
-impl SynthHead {
-    /// Builds a head from the two halves' first cells.
-    pub fn new(halves: [Joint; 2]) -> Self {
+impl SynthHeadTemplate {
+    /// Builds a head from the two halves' first cells, which must face
+    /// south-bound.
+    pub fn new(halves: [JointTemplate; 2]) -> Self {
+        assert!(
+            halves.iter().all(JointTemplate::south_bound),
+            "a synth head needs south-bound halves"
+        );
         Self { halves }
     }
 }
 
-impl Layout<()> for SynthHead {
-    fn block_at_with(&self, pos: BlockPos, _ctx: ()) -> Option<BlockState> {
+impl Layout for SynthHeadTemplate {
+    fn block_at(&self, pos: BlockPos) -> Option<BlockState> {
         use WireConn::{Idle, Side};
 
         let inverter = |y: i32| match (y, pos.x) {
@@ -258,12 +269,14 @@ impl Layout<()> for SynthHead {
             (0, 0, 1 | 5) => Some(chain_block()),
             (0, 1, 1 | 5) => Some(comparator(Facing::North, false)),
             (1, _, 2..=4) => inverter(pos.y),
-            _ => self.halves[(pos.x > 3) as usize].block_at_with(local, true),
+            _ => self.halves[(pos.x > 3) as usize].block_at(local),
         }
     }
 
-    fn size_with(&self, _ctx: ()) -> BlockSize {
-        BlockSize::new(7, 2, 2)
+    fn size(&self) -> BlockSize {
+        // Each 4-wide half re-bases `pos.x % 4`; the second half's joint spans
+        // columns 4..=6, so 7 columns hold both joints and the inverter between.
+        BlockSize::new(7, 3, 2)
     }
 }
 
