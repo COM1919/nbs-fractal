@@ -3,116 +3,15 @@
 //! A compact line is built from [`JointTemplate`]s, each a bamboo joint whose stem carries
 //! the repeaters and whose cap carries the note blocks. Joints stack end to end
 //! into one long culm, and each stores the row's south-bound flag that fixes its
-//! facing. [`JointTemplate::next`] draws them one at a time from a shared [`Events`]
-//! stream.
+//! facing. [`JointTemplate::next`] draws them one at a time from a shared
+//! [`Events`] stream.
 
-use super::Layout;
 use super::blocks::{Facing, WireConn, chain_block, inst_block, note_block, repeater, wire_state};
+use super::{Events, Layout};
 use crate::{BlockPos, BlockSize, BlockState, RedStoneTick};
 use rsnbs::note::Tone;
 use std::collections::HashSet;
-use std::iter::{self, Peekable};
 use std::num::NonZero;
-
-// Events
-// ++++++++++++============++++++++++++============++++++++++++============
-
-/// Notes and waits expanded from grouped input: the waits between groups and
-/// the notes of each group.
-///
-/// Iterating yields each gap tick as `None` and each cached note as `Some` in
-/// turn, so a consumer can spend waits and take notes without looking ahead.
-pub struct Events<I: Iterator> {
-    /// The groups still to read, as `(tick, note)` pairs in the order given.
-    notes: Peekable<I>,
-    /// Ticks left to wait before the next cached note is due.
-    wait: RedStoneTick,
-    /// Notes of the current group, yielded one per `Some` item.
-    cache: Vec<Tone>,
-    /// Tick of the group last read, from which the next wait is measured.
-    last: RedStoneTick,
-}
-
-impl<I: Iterator<Item = (RedStoneTick, T)>, T: Into<Tone>> Events<I> {
-    /// Reads the groups from `notes`, measuring the first wait from `last`.
-    pub fn new(notes: Peekable<I>, last: RedStoneTick) -> Self {
-        let mut this = Self {
-            notes,
-            last,
-            wait: 0,
-            cache: Vec::new(),
-        };
-        this.refresh();
-        this
-    }
-
-    /// The wait before the cached group and how many notes it holds, if any
-    /// are cached.
-    pub fn pending(&self) -> Option<(RedStoneTick, usize)> {
-        (!self.cache.is_empty()).then_some((self.wait, self.cache.len()))
-    }
-
-    /// Whether any group is still to read.
-    pub fn has_next_group(&mut self) -> bool {
-        self.notes.peek().is_some()
-    }
-
-    /// Spends `ticks` waits, advancing the stream past that many empty events.
-    pub fn take_waits(&mut self, ticks: RedStoneTick) {
-        for _ in 0..ticks {
-            let event = self.next();
-            debug_assert!(event == Some(None));
-        }
-    }
-
-    /// Takes the next cached note, which must be due.
-    pub fn take_note(&mut self) -> Tone {
-        match self.next() {
-            Some(Some(note)) => note,
-            _ => unreachable!(),
-        }
-    }
-
-    /// Takes up to `N` notes, leaving the rest in the stream.
-    pub fn take_notes<const N: usize>(&mut self, count: usize) -> [Option<Tone>; N] {
-        let mut cap = [None; N];
-        for slot in cap.iter_mut().take(count.min(N)) {
-            *slot = Some(self.take_note());
-        }
-        cap
-    }
-
-    fn refresh(&mut self) -> Option<()> {
-        debug_assert!(self.cache.is_empty() && self.wait == 0);
-        let (tick, notes) = Self::load(&mut self.notes)?;
-        self.wait = tick.wrapping_sub(self.last);
-        self.last = tick;
-        self.cache.extend(notes);
-        Some(())
-    }
-
-    fn load(notes: &mut Peekable<I>) -> Option<(RedStoneTick, impl Iterator<Item = Tone> + '_)> {
-        let (tick, note) = notes.next()?;
-        let rest = iter::from_fn(move || notes.next_if(|&(t, _)| t == tick).map(|(_, n)| n.into()));
-        Some((tick, iter::once(note.into()).chain(rest)))
-    }
-}
-
-impl<I: Iterator<Item = (RedStoneTick, T)>, T: Into<Tone>> Iterator for Events<I> {
-    type Item = Option<Tone>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.wait > 0 {
-            self.wait -= 1;
-            return Some(None);
-        }
-        let note = self.cache.pop()?;
-        if self.cache.is_empty() {
-            self.refresh();
-        }
-        Some(Some(note))
-    }
-}
 
 // JointTemplate: the smallest unit of a row
 // ++++++++++++============++++++++++++============++++++++++++============

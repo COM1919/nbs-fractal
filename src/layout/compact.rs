@@ -1,9 +1,9 @@
 //! Compact note block layouts for NBS song projection.
 
-use super::Layout;
-use super::bamboo::{Events, JointTemplate, State};
+use super::bamboo::{JointTemplate, State};
 use super::blocks::{Facing, WireConn, chain_block, inst_block, note_block, repeater, wire_state};
 use super::compose::{ClippedCombinator, EvenlyArrangedCombinator, WithFloorCombinator};
+use super::{Events, Layout};
 use crate::{BlockPos, BlockSize, BlockState, RedStoneTick, forward_layout};
 use rsnbs::note::Tone;
 use std::{collections::HashSet, iter, num::NonZero};
