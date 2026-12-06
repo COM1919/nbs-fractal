@@ -260,6 +260,7 @@ mod events {
     use std::iter::{self, Peekable};
 
     // Events
+    //
     // ++++++++++++============++++++++++++============++++++++++++============
 
     /// An iterator adapter over the note stream that turns grouped notes into

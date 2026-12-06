@@ -14,6 +14,7 @@ use std::collections::HashSet;
 use std::num::NonZero;
 
 // JointTemplate: the smallest unit of a row
+//
 // ++++++++++++============++++++++++++============++++++++++++============
 
 /// One joint of a compact row: a stem carrying `stem` tick repeaters or bare
