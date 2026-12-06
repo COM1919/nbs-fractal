@@ -127,6 +127,8 @@ pub struct RowLayout {
     turn: TurnTemplate,
     /// The joints after the turn, one per column.
     joints: EvenlyArrangedCombinator<JointTemplate>,
+    /// The joints' z anchor.
+    joints_z: i32,
     /// Columns the row occupies, its turn included.
     columns: usize,
 }
@@ -143,10 +145,13 @@ impl RowLayout {
             joints,
             columns,
         } = row;
+        let spare = i32::try_from(columns - joints.as_ref().len()).unwrap();
+        let joints_z = if turn.south_bound() { 1 } else { 2 * spare - 1 };
         let turn = TurnTemplate::new(turn, width);
         Self {
             turn,
             joints,
+            joints_z,
             columns,
         }
     }
@@ -164,7 +169,7 @@ impl Layout for RowLayout {
         // in joints
         } else {
             let width = self.turn.width();
-            let anchor_joints = BlockPos::new(i32::try_from(width).unwrap() - 3, 0, 1);
+            let anchor_joints = BlockPos::new(i32::try_from(width).unwrap() - 3, 0, self.joints_z);
             self.joints.get_block(pos - anchor_joints)
         }
     }

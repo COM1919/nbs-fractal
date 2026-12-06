@@ -274,6 +274,9 @@ impl Layout for TapLineLayout {
     }
 }
 
+// TODO: The code below is a temporary AI implementation; I plan to make the
+//       discrete spacing a generic layout later -kemiamu
+
 // SpreadLineLayout
 //
 // ++++++++++++============++++++++++++============++++++++++++============
@@ -372,30 +375,30 @@ impl Spread {
         u32::try_from(width).unwrap()
     }
 
-    /// The anchor of slot `i`: its row's near corner, its lead behind the far
-    /// edge's joints.
+    /// The anchor of slot `i`: the near corner of its row.
     fn anchor(&self, i: usize) -> i32 {
-        match i {
-            0 => 3 - i32::try_from(self.width(0)).unwrap(),
-            _ => self.far(i - 1) + 1,
-        }
+        self.anchor0() + self.far(i)
+    }
+
+    /// The anchor of the first row: its lead hangs behind the far edge's joints.
+    fn anchor0(&self) -> i32 {
+        3 - i32::try_from(self.width(0)).unwrap()
     }
 }
 
 impl Sequence for Spread {
-    /// The row whose joints have reached `pos`, then the one it took over from;
-    /// none when the line is empty, so no candidate can index a missing row.
+    /// The rows that may cover `pos`, widened by a neighbour on each side since
+    /// a rounded step can push a row a column past its own share.
     fn candidates(&self, pos: BlockPos) -> impl IntoIterator<Item = usize> {
-        let span = i64::from(self.span);
-        let gaps = i64::try_from(self.gaps).unwrap();
-        let reached = match self.rows == 0 || span * gaps == 0 {
+        let offset = i64::from(pos.x - self.anchor0());
+        let gaps = self.gaps as i64;
+        let reached = match self.rows == 0 || self.span == 0 {
             true => 0,
-            false => ((2 * i64::from(pos.x) - 1) * gaps).div_euclid(2 * span),
+            false => offset * gaps / i64::from(self.span),
         };
-        let empty = self.rows == 0;
-        let ahead = (!empty).then(|| usize::try_from((reached + 1).clamp(0, gaps)).unwrap());
-        let behind = (!empty && reached >= 0).then(|| usize::try_from(reached.min(gaps)).unwrap());
-        [ahead, behind.filter(|behind| Some(*behind) != ahead)]
+        let row = |i: i64| usize::try_from(i.clamp(0, gaps)).unwrap();
+        (self.rows > 0)
+            .then_some([row(reached - 1), row(reached), row(reached + 1)])
             .into_iter()
             .flatten()
     }
